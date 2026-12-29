@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+
+fail_start() {
+  printf 'Bloodboard cannot start. %s\n' "$1" >&2
+  exit 1
+}
+
+case "$BLOODBOARD_APP" in
+  ""|*[!a-z0-9_]*) fail_start "Invalid app name." ;;
+esac
+test -x ".build/$BLOODBOARD_APP" || fail_start "Build this app with --build-arg APP=NAME."
+case "$BLOODBOARD_MODE" in
+  vercel) : "${BLOODBOARD_CHANNELS:?Select the exact Board channels to expose.}" ;;
+  json|custom) ;;
+  *) fail_start "Use json, custom or vercel in a container." ;;
+esac
+
+if [ "${VERCEL:-}" = 1 ] && [ -z "${BLOODBOARD_ORIGIN:-}" ]; then
+  case "${VERCEL_ENV:-}" in
+    preview) export BLOODBOARD_ORIGIN="https://${VERCEL_URL:?Missing Vercel deployment URL.}" ;;
+    production) export BLOODBOARD_ORIGIN="https://${VERCEL_PROJECT_PRODUCTION_URL:?Missing Vercel production URL.}" ;;
+  esac
+fi
+
+# Only the bundled sample can be served without an explicit access policy.
+case "${BLOODBOARD_ACCESS:-}" in
+  vercel)
+    test "${VERCEL:-}" = 1 || fail_start "Enable Vercel system environment variables."
+    : "${BLOODBOARD_ORIGIN:?Set the exact protected HTTPS origin of the dashboard.}"
+    ;;
+  proxy)
+    : "${BLOODBOARD_ORIGIN:?Set the exact HTTPS origin of your authenticating proxy.}"
+    : "${BLOODBOARD_PROXY_KEY:?Set the private header value shared with the proxy.}"
+    test "${#BLOODBOARD_PROXY_KEY}" -ge 32 || fail_start "Use a random proxy key of at least 32 characters."
+    ;;
+  "")
+    if [ "$BLOODBOARD_MODE" != json ] || [ "$BLOODBOARD_APP" != console ] || [ -n "${BLOODBOARD_FILE:-}" ]; then
+      fail_start "Protect the dashboard and set BLOODBOARD_ACCESS to vercel or proxy."
+    fi
+    ;;
+  *) fail_start "Unknown BLOODBOARD_ACCESS." ;;
+esac
+
+export BLOODBOARD_CONTAINER=1
+if [ "$BLOODBOARD_MODE" = vercel ]; then
+  exec node runtime/vercel.mjs "$BLOODBOARD_APP"
+fi
+exec ".build/$BLOODBOARD_APP"

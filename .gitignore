@@ -2,6 +2,7 @@
 .build/
 .board/
 .vercel/
+.pnpm-store/
 node_modules/
 .env*
 .DS_Store

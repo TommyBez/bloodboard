@@ -7,9 +7,14 @@ priv fn feed(v: bloodboard.View) -> html.Html {
         """
 }
 
-@export("render")
-pub fn render(input: [u8], mut output: [u8]) -> u32 {
-    bloodboard.render(input, mut output, "Pulse", [
-        bloodboard.Page { path: "/", title: "Feed", icon: "pulse", body: feed, limit: 0, events: 20 },
-    ])
+priv layer Dashboard: bloodboard.Dashboard {
+    fn app() -> bloodboard.App {
+        bloodboard.App { name: "Pulse", pages: [
+            bloodboard.Page { path: "/", title: "Feed", icon: "pulse", body: feed, limit: 0, events: 20 },
+        ] }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Dashboard } { runner.run("pulse") }
 }

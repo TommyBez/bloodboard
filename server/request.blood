@@ -1,0 +1,80 @@
+namespace server
+
+priv fn value(input: [(str, str)], key: str) -> str {
+    http.Form.get_cloned(input, key) ?? ""
+}
+
+priv fn submit(req: http.Request, v: bloodboard.View, thread: str, origin: str) -> http.Response
+    needs { bloodboard.Writer } fails { bloodboard.Error } {
+    if (req.header("origin") ?? "") != origin || !v.caps.controls && !v.caps.posts { fail .Forbidden }
+    let ct = req.header("content-type") ?? fail .BadRequest
+    if ct.split(";")[0] != "application/x-www-form-urlencoded" || req.body_bytes().len() > FORM_LIMIT { fail .BadRequest }
+    let raw = std.bytes.to_str(req.body_bytes()) ?? fail .BadRequest
+    let form = http.Form.parse(raw)
+    let action = bloodboard.Action.parse(value(form, "action"))?
+    let cmd = v.command(thread, action, value(form, "id"), value(form, "text"), http.Form.get_cloned(form, "channel"))?
+    let id = bloodboard.Writer.apply(cmd)?
+    let url = if v.caps.detail { v.url(thread: id, focus: cmd.channel.clone()) } else { v.url() }
+    private_response(http.Response.empty(303).with_header("location", url))
+}
+
+priv fn ready(channel: str, caps: bloodboard.Capabilities) -> http.Response needs { bloodboard.Store } {
+    let rows = caps.tasks || caps.threads
+    let q = bloodboard.Query { channel: channel.clone(), tasks: caps.tasks,
+        limit: if rows { 1 } else { 0 }, events: if !rows && caps.events { 1 } else { 0 } }
+    let _ = bloodboard.Store.read(q) ?? return private_response(http.Response.text(503, "Store unavailable."))
+    private_response(http.Response.text(200, "ready"))
+}
+
+priv fn poll(v: bloodboard.View, raw: str) -> Option<http.Response>
+    needs { bloodboard.Updates, std.tasks.Tasks } fails { bloodboard.Error } {
+    if raw.is_empty() { return .None }
+    let after = ""
+    std.url.decode_component(raw, mut after) ?? fail .BadRequest
+    // A stale position needs a fresh snapshot. Revoked access must propagate.
+    let change = try {
+        if v.channel.is_empty() { workspace_poll(v.channels, after)? }
+        else { bloodboard.Updates.poll(v.channel, after)? }
+    } catch {
+        bloodboard.Error.BadRequest => return .None,
+        _ => ?,
+    }
+    if change.changed { return .None }
+    let next = ""
+    std.url.encode_component(mut next, change.cursor)
+    .Some(private_response(http.Response.empty(204).with_header("x-bloodboard-cursor", next)))
+}
+
+priv fn page(app: bloodboard.App, cfg: Config, req: http.Request) -> http.Response
+    needs { bloodboard.Store, bloodboard.Writer, bloodboard.Updates, std.sys.Clock, std.tasks.Tasks } fails { bloodboard.Error } {
+    let origin = authorize(cfg, req)?
+    let path = std.bytes.to_str(req.path()) ?? fail .BadRequest
+    let params = http.Form.parse(std.bytes.to_str(req.query()) ?? fail .BadRequest)
+    let selected = http.Form.get_cloned(params, "channel")
+    if selected is .Some(name) && !cfg.channels.contains(name) { fail .NotFound }
+    let caps = bloodboard.Store.capabilities()
+    if path == READY { return ready(selected ?? cfg.channels[0].clone(), caps) }
+    let p = app.page(path, caps)?
+    let v = bloodboard.View {
+        path: path.clone(), channel: selected ?? "", channels: cfg.channels.clone(), focus: value(params, "in"),
+        source: cfg.source.clone(), source_icon: cfg.source_icon.clone(), caps, now: 0,
+        compose: value(params, "compose"), query: value(params, "q"),
+        state: value(params, "state"), before: value(params, "before"),
+    }
+    let q = p.resolve(mut v, value(params, "thread"), value(params, "full") == "1")?
+    if req.method() == .Post { return submit(req, v, q.thread, origin)? }
+
+    let mode: bloodboard.Delivery = if cfg.live && caps.live { .Live } else { .Static }
+    if mode == .Live && req.header(AFTER) is .Some(raw) {
+        if poll(v, raw)? is .Some(idle) { return idle }
+        mode = .Refresh
+    }
+    v.now = std.num.max(0i64, std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    for file in cfg.assets { v.assets.insert(file.path.clone(), file.url()) }
+    let body = if v.channel.is_empty() {
+        if !q.valid(caps) { fail .BadRequest }
+        workspace_read(q, mut v, mode != .Static)?
+        app.draw(move v, .Some(q))?
+    } else { app.render(p, q, move v, mode)? }
+    document(move body, mode)
+}

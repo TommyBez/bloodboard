@@ -1,0 +1,5 @@
+Package {
+    name: "snapshot"
+    caps: []
+    deps: [Dep { name: "bloodboard" }]
+}

@@ -29,6 +29,12 @@ pub fn assignee(m: Message) -> html.Html {
         """
 }
 
+priv fn reply_count(count: u64) -> html.Html {
+    html"""
+        <span class="reply-count" aria-label="$count replies">${icon("chat")}$count</span>
+        """
+}
+
 pub fn tasks(v: View, limit: u64 = std.u64.MAX) -> html.Html {
     let rows: Vec<html.Html> = []
     for t in v.threads {
@@ -36,11 +42,11 @@ pub fn tasks(v: View, limit: u64 = std.u64.MAX) -> html.Html {
         let m = t.message
         if m.task.is_none() { continue }
         rows.push(html"""
-            <li><a class="task-row" href="${v.url(thread: m.id.clone())}">
+            <li><a class="task-row" ${v.thread_link(m.id)}>
               <span class="task-name">${m.title()}</span>
               ${status(m.state())}
               ${assignee(m)}
-              <span class="reply-count" aria-label="${t.replies} replies">${icon("chat")}${t.replies}</span>
+              ${reply_count(t.replies)}
             </a></li>
             """)
     }
@@ -61,11 +67,11 @@ pub fn threads(v: View, limit: u64 = std.u64.MAX) -> html.Html {
         let latest = if t.last is .Some(r) { "${actor_name(r.author)}: ${r.text}" } else { actor_name(m.author) }
         let face = if t.last is .Some(r) { avatar(r.actor) } else { avatar(m.actor) }
         rows.push(html"""
-            <li><a class="thread-row" href="${v.url(thread: m.id.clone())}">
+            <li><a class="thread-row" ${v.thread_link(m.id)}>
               $face
               <div><strong>${m.title()}</strong><p>$latest</p></div>
               ${status(m.state())}
-              <span class="reply-count" aria-label="${t.replies} replies">${icon("chat")}${t.replies}</span>
+              ${reply_count(t.replies)}
               ${v.time(t.updated())}
             </a></li>
             """)
@@ -98,7 +104,7 @@ pub fn activity(v: View, limit: u64 = 8) -> html.Html {
     for e in v.events {
         if rows.len() == limit { break }
         rows.push(html"""
-            <li><a href="${v.url(thread: e.id.clone())}">
+            <li><a ${v.thread_link(e.id)}>
               ${avatar(e.actor)}
               <div><strong>${actor_name(e.author)}</strong> ${action(e.kind)}<p>${e.text}</p></div>
               ${v.time(e.at)}
@@ -109,18 +115,17 @@ pub fn activity(v: View, limit: u64 = 8) -> html.Html {
     html"<ol class=\"activity\">$rows</ol>"
 }
 
-priv fn state_filter(current: str) -> html.Html {
-    // Build the allowed option elements directly inside the restricted select.
+priv fn picker(name: str, label: str, options: [(str, str)], current: str = "", required: bool = false) -> html.Html {
     let buf = html.Buffer.new()
     buf.element_with("select", { tag =>
-        tag.attr("name", "state")
-        tag.attr("aria-label", "Task status")
+        tag.attr("name", name)
+        tag.attr("aria-label", label)
+        tag.flag("required", required)
     }) { select =>
-        for state in ["", "ready", "claimed", "blocked", "waiting", "completed", "failed", "canceled"] {
-            let text = if state.is_empty() { "All states" } else if state == "claimed" { "In progress" } else { actor_name(state) }
+        for (value, text) in options {
             select.element_with("option", { tag =>
-                tag.attr("value", state)
-                tag.flag("selected", current == state)
+                tag.attr("value", value)
+                tag.flag("selected", current == value)
             }) { option => option.text(text) }
         }
     }
@@ -128,7 +133,11 @@ priv fn state_filter(current: str) -> html.Html {
 }
 
 pub fn search(v: View, tasks_only: bool = false) -> html.Html {
-    let filter = if tasks_only { state_filter(v.state) } else { html.Html.empty() }
+    let filter = if tasks_only {
+        let options: Vec<(str, str)> = [("", "All states")]
+        for (value, label) in TASK_STATES { options.push((value.clone(), label.clone())) }
+        picker("state", "Task status", options, v.state)
+    } else { html.Html.empty() }
     let clear = if v.query.is_empty() && v.state.is_empty() { html.Html.empty() } else {
         html"<a class=\"quiet\" href=\"${v.url(path: v.path.clone())}\">Clear</a>"
     }

@@ -1,0 +1,75 @@
+namespace snapshot
+
+/// The order in the file is display order. Replies run oldest to newest.
+@derive(std.Json)
+pub struct Document {
+    channel: str
+    threads: Vec<bloodboard.Detail> = []
+    events: Vec<bloodboard.Event> = []
+}
+
+pub fn parse(input: str) -> Document fails { bloodboard.Error } {
+    let doc = std.json.decode<Document>(input) ?? fail .BadRequest
+    if doc.channel.is_empty() { fail .BadRequest }
+    let ids = Set.new<str>()
+    for d in doc.threads {
+        let id = d.message.id
+        if id.is_empty() || !ids.insert(id.clone()) { fail .BadRequest }
+    }
+    for event in doc.events {
+        if !ids.contains(event.id) { fail .BadRequest }
+    }
+    doc
+}
+
+priv fn matches(q: bloodboard.Query, d: bloodboard.Detail, text: str) -> bool {
+    let m = d.message
+    if !q.matches_metadata(m) { return false }
+    if text.is_empty() || std.text.ascii_lower_str(m.text).contains(text) { return true }
+    for reply in d.replies {
+        if std.text.ascii_lower_str(reply.text).contains(text) { return true }
+    }
+    false
+}
+
+/// A read-only adapter for a single, trusted document.
+pub layer Json(doc: Document): bloodboard.Store {
+    fn capabilities() -> bloodboard.Capabilities {
+        bloodboard.Capabilities { tasks: true, threads: true, events: true, detail: true, dependencies: true }
+    }
+
+    fn read(q: bloodboard.Query) -> bloodboard.Data fails { bloodboard.Error } {
+        if q.channel != doc.channel { fail .NotFound }
+        let out = bloodboard.Data {}
+        let start = if q.before.is_empty() { 0 } else { std.num.parse_u64(q.before) ?? fail .BadRequest }
+        if start > doc.threads.len() { fail .BadRequest }
+        let text = std.text.ascii_lower_str(q.text)
+        let visible = Set.new<str>()
+        for at in 0..doc.threads.len() {
+            let d = doc.threads[at]
+            if !q.thread.is_empty() && d.message.id == q.thread {
+                let from = bloodboard.reply_start(d.replies.len(), q.full)
+                out.detail = .Some(bloodboard.Detail {
+                    message: d.message.clone(), replies: d.replies.slice(from, d.replies.len()), older: from > 0,
+                })
+            }
+            if q.events > 0 && !q.labels.is_empty() && d.message.matches_labels(q.labels) {
+                let _ = visible.insert(d.message.id.clone())
+            }
+            if q.limit == 0 || at < start || !matches(q, d, text) { continue }
+            if out.threads.len() == q.limit {
+                if out.older.is_empty() { out.older = "$at" }
+                continue
+            }
+            let n = d.replies.len()
+            let last: Option<bloodboard.Message> = if n == 0 { .None } else { d.replies.get_cloned(n - 1) }
+            out.threads.push(bloodboard.Thread { message: d.message.clone(), replies: n, last })
+        }
+        if !q.thread.is_empty() && out.detail.is_none() { fail .NotFound }
+        for event in doc.events {
+            if out.events.len() == q.events { break }
+            if q.labels.is_empty() || visible.contains(event.id) { out.events.push(event.clone()) }
+        }
+        out
+    }
+}

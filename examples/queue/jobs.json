@@ -1,0 +1,4 @@
+[
+  {"id":"checkout","title":"Review the checkout flow","agent":"scout","blocked":"Waiting for test credentials"},
+  {"id":"notes","title":"Update the release notes","agent":"nova"}
+]

@@ -1,0 +1,8 @@
+Package {
+    name: "queue"
+    deps: [
+        Dep { name: "runner", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bloodboard" }
+        Dep { name: "snapshot" }
+    ]
+}

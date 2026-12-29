@@ -1,0 +1,20 @@
+namespace console
+
+priv layer Dashboard: bloodboard.Dashboard {
+    fn app() -> bloodboard.App {
+        bloodboard.App {
+            name: "Bloodboard",
+            pages: [
+                bloodboard.overview_page().across_channels().preloaded(),
+                bloodboard.inbox_page().across_channels().preloaded(),
+                bloodboard.tasks_page().preloaded(),
+                bloodboard.threads_page().preloaded(),
+                bloodboard.activity_page().preloaded(),
+            ],
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Dashboard } { runner.run() }
+}

@@ -1,9 +1,8 @@
 Package {
     name: "console"
-    caps: []
     deps: [
+        Dep { name: "runner", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "bloodboard" }
         Dep { name: "html", source: .Blood, caps: [] }
     ]
-    ffi: Ffi { symbols: ["render"] }
 }

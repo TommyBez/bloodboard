@@ -1,0 +1,62 @@
+namespace server
+
+priv const FORM_LIMIT: u64 = 131_072
+priv const HEALTH: str = "/_bb/health"
+priv const READY: str = "/_bb/ready"
+priv const AFTER: str = "x-bloodboard-after"
+
+pub struct Asset {
+    path: str
+    mime: str
+    bytes: Vec<u8>
+    version: str
+}
+
+pub fn Asset.new(path: str, mime: str, move bytes: Vec<u8>) -> Asset {
+    let version = "v=${std.hash.xxh64(bytes, 0)}"
+    Asset { path: path.clone(), mime: mime.clone(), version, bytes }
+}
+
+pub fn Asset.url(file: Asset) -> str {
+    "${file.path}?${file.version}"
+}
+
+priv fn asset(cfg: Config, req: http.Request) -> http.Response fails { bloodboard.Error } {
+    let _ = authorize(cfg, req)?
+    let path = std.bytes.to_str(req.path()) ?? fail .BadRequest
+    if path == HEALTH { return private_response(http.Response.text(200, "ok")) }
+    for file in cfg.assets {
+        if file.path == path {
+            let policy = if (std.bytes.to_str(req.query()) ?? "") == file.version {
+                "private, max-age=31536000, immutable"
+            } else { "private, max-age=300" }
+            return http.Response.bytes(200, file.bytes.clone()).with_content_type(file.mime)
+                .with_header("cache-control", policy)
+                .with_header("x-content-type-options", "nosniff")
+        }
+    }
+    fail .NotFound
+}
+
+priv fn private_response(move res: http.Response) -> http.Response {
+    res.with_header("cache-control", "no-store").with_header("x-content-type-options", "nosniff")
+}
+
+priv fn error_response(e: bloodboard.Error) -> http.Response {
+    private_response(match e {
+        .BadRequest => http.Response.text(400, "Invalid request."),
+        .Forbidden => http.Response.text(403, "This action is not permitted."),
+        .NotFound => http.Response.text(404, "Page, channel or thread not found."),
+        .Conflict => http.Response.text(409, "This task changed. Check its current state before retrying."),
+        .Unsupported => http.Response.text(501, "The selected store does not support this operation."),
+        .Unavailable => http.Response.text(502, "The store could not answer this request."),
+    })
+}
+
+priv fn document(move html: html.Html, mode: bloodboard.Delivery) -> http.Response {
+    let response = private_response(http.Response.html(200, move html))
+        .with_header("content-security-policy", "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+        .with_header("referrer-policy", "same-origin")
+    if mode == .Refresh { return response.with_header("x-bloodboard-live", "1") }
+    response
+}

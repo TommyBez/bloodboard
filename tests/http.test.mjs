@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,44 +15,41 @@ test('Board HTTP mode works against an independent authenticated vb serve', { ti
   for (const key of Object.keys(process.env)) {
     if (/^(VERCEL_|BOARD_|ACTIONS_ID_TOKEN_)/.test(key)) delete process.env[key]
   }
+  const { serverProcess, start } = await import('./harness.mjs')
   const cli = fileURLToPath(new URL('dist/cli.mjs', import.meta.resolve('@vercel/board/package.json')))
   const child = spawn(process.execPath, [
     cli, 'serve', '--dir', join(home, 'data'), '--port', '0', '--no-inspect', '--no-open',
   ], { cwd: home, stdio: ['ignore', 'pipe', 'inherit'] })
-  const exit = once(child, 'exit')
+  const server = serverProcess(child, child.stdout)
   t.after(async () => {
-    if (child.exitCode === null) child.kill('SIGINT')
-    await exit
+    await server.close('SIGINT')
     await rm(home, { recursive: true, force: true })
   })
-  const [line] = await Promise.race([once(child.stdout, 'data'), exit])
-  const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+\/api\/board/)?.[0]
-  assert.ok(url, 'Board must have started on loopback')
-  process.env.BOARD_URL = url
-  const { example } = await import('../examples/server.mjs')
+  process.env.BOARD_URL = await server.url
   const { board } = await import('@vercel/board')
   const agent = board().as('echo')
   const { task } = await agent.tasks.create('work', 'Test a separate HTTP client')
   const other = await agent.post('elsewhere', 'Outside the channel')
-  const dashboard = await example({ mode: 'vercel', channels: ['work'] })
-  const origin = 'http://localhost:3000'
-  const response = await dashboard.handle(new Request(origin))
+  const dashboard = await start({ mode: 'vercel', channels: ['work'] })
+  t.after(dashboard.close)
+  const response = await dashboard.get('/')
   assert.equal(response.status, 200)
   const html = await response.text()
   assert.match(html, /Test a separate HTTP client/)
   assert.match(html, /Read only/)
   assert.doesNotMatch(html, /Outside the channel/)
-  assert.equal((await dashboard.handle(new Request(origin + '/?thread=' + other.id))).status, 404)
-  const writable = await example({ mode: 'vercel', channels: ['work'], writable: true })
-  const reply = id => writable.handle(new Request(origin, {
-    method: 'POST', headers: { origin }, body: new URLSearchParams({ action: 'reply', id, text: 'Received' }),
-  }))
+  assert.equal((await dashboard.get('/?thread=' + other.id)).status, 404)
+  const writable = await start({ mode: 'vercel', channels: ['work'], writable: true })
+  t.after(writable.close)
+  const reply = id => writable.post({ action: 'reply', id, text: 'Received' })
   assert.equal((await reply(other.id)).status, 404)
   assert.equal((await reply(task.id)).status, 303)
   assert.equal((await agent.thread(task.id)).replies[0].text, 'Received')
   const after = html.match(/data-cursor="([^"]+)"/)[1]
-  const changes = await dashboard.handle(new Request(origin + '/_bb/changes?after=' + encodeURIComponent(after), {
-    signal: AbortSignal.timeout(2500),
-  }))
-  assert.equal((await changes.json()).changed, true)
+  const refresh = await dashboard.get('/?thread=' + task.id, { headers: { 'x-bloodboard-after': encodeURIComponent(after) } })
+  assert.equal(refresh.headers.get('x-bloodboard-live'), '1')
+  const updated = await refresh.text()
+  assert.match(updated, /Test a separate HTTP client/)
+  assert.match(updated, /Received/)
+  assert.doesNotMatch(updated, /Outside the channel|method="post"/)
 })

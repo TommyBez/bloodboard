@@ -1,0 +1,55 @@
+namespace bloodboard
+
+@derive(Copy)
+priv struct Assignment { group: u64, index: u64, priority: u64, updated: u64 }
+
+pub fn agents(v: View, limit: u64 = 4) -> html.Html {
+    let work: Vec<Assignment> = []
+    for i in 0..window_count(v) {
+        let threads = threads_at(v, i)
+        for j in 0..threads.len() {
+            let t = threads[j]
+            let rank = match t.message.state() {
+                "claimed" => 0u64, "blocked" | "failed" => 1u64, "ready" => 2u64, "waiting" => 3u64,
+                _ => continue,
+            }
+            if !t.message.assignee().is_empty() {
+                work.push(Assignment { group: i, index: j, priority: rank, updated: t.updated() })
+            }
+        }
+    }
+    work.sort_by { a, b =>
+        if a.priority == b.priority { b.updated.cmp(a.updated) } else { a.priority.cmp(b.priority) }
+    }
+    let seen = Set.new<str>()
+    let cards: Vec<html.Html> = []
+    let rest: Vec<html.Html> = []
+    for item in work {
+        let m = threads_at(v, item.group)[item.index].message
+        let agent = m.assignee()
+        if !seen.insert(agent.clone()) { continue }
+        let card = agent_card(v, m, agent, channel_at(v, item.group))
+        if cards.len() < limit { cards.push(card) } else { rest.push(card) }
+    }
+    if cards.is_empty() { return html.Html.empty() }
+    let more = if rest.is_empty() { html.Html.empty() } else {
+        html"""
+            <details class="more-agents"><summary>More agents (${rest.len()}) ${icon("down")}</summary>
+              <div class="agents">$rest</div>
+            </details>
+            """
+    }
+    html"<section aria-label=\"Agents with work\"><div class=\"agents\">$cards</div>$more</section>"
+}
+
+priv fn agent_card(v: View, task: Message, agent: str, channel: str) -> html.Html {
+    let n = portrait(agent)
+    html"""
+        <a class="agent tone-$n" ${v.thread_link(task.id, channel)}>
+          <div class="scene">${icon("bot-$n")}</div>
+          <div class="caption"><div><h2>${actor_name(agent)}</h2>${status(task.state())}</div>
+            <p>${task.title()}</p>${origin(channel)}
+          </div>
+        </a>
+        """
+}

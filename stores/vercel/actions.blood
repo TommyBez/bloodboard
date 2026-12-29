@@ -1,0 +1,33 @@
+namespace vercel
+
+@derive(std.Json)
+priv struct Post {
+    @std.Json(omit_empty: true) channel: str = ""
+    @std.Json(omit_empty: true) re: str = ""
+    @std.Json(omit_empty: true) text: str = ""
+}
+
+priv fn publish(c: bloodboard.Command, path: str, field: str) -> str needs { Api } fails { bloodboard.Error } {
+    let post = Post { text: c.text.clone() }
+    if c.action.creates() { post.channel = c.channel.clone() } else { post.re = c.id.clone() }
+    let raw = Api.request(c.channel, path, std.json.encode(post))?
+    if !c.action.creates() { return c.id.clone() }
+    let root = std.json.Cursor.new(raw)
+    let object = root.field(field) ?? fail .Unavailable
+    let id = object.field("id") ?? fail .Unavailable
+    id.as_str() ?? fail .Unavailable
+}
+
+pub layer Actions: bloodboard.Writer needs { Api } {
+    fn apply(c: bloodboard.Command) -> str fails { bloodboard.Error } {
+        let (operation, body) = match c.action {
+            .Post | .Reply => return publish(c, "/messages", "message")?,
+            .Task | .Convert => return publish(c, "/tasks", "task")?,
+            .Block => ("block", std.json.encode(Reason { reason: c.text.clone() })),
+            .Unblock => ("unblock", "{}"),
+            .Reopen => ("reopen", "{}"),
+        }
+        let _ = Api.request(c.channel, "/tasks/${segment(c.id)?}/$operation", body)?
+        c.id.clone()
+    }
+}

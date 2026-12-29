@@ -1,0 +1,96 @@
+namespace bloodboard
+
+priv const MAX_ROWS: u64 = 500
+priv const MAX_EVENTS: u64 = 100
+
+pub struct Page {
+    path: str
+    title: str
+    icon: str = "grid"
+    body: fn(View) -> html.Html
+    limit: u64 = 50
+    tasks: bool = false
+    labels: Vec<str> = []
+    events: u64 = 0
+    adaptive: bool = false
+    preload: bool = false
+    across: u64 = 0
+}
+
+/// When no channel is selected, read one task window per configured channel.
+pub fn Page.across_channels(move p: Page, limit: u64 = 100) -> Page {
+    p.across = limit
+    p
+}
+
+/// Allow this page to share a complete, unfiltered channel read with its peers.
+pub fn Page.preloaded(move p: Page) -> Page {
+    p.preload = true
+    p
+}
+
+pub fn Page.available(p: Page, c: Capabilities) -> bool {
+    if p.adaptive { return true }
+    if p.limit > 0 { return if p.tasks { c.tasks } else { c.threads } }
+    p.events == 0 || c.events
+}
+
+priv fn workspace_page(p: Page, v: View) -> bool {
+    p.across > 0 && p.tasks && v.caps.tasks && v.channels.len() > 1 && p.available(v.caps)
+}
+
+pub fn Page.resolve(p: Page, mut v: View, thread: str, full: bool) -> Query fails { Error } {
+    if v.channels.is_empty() || !thread.is_empty() && !v.compose.is_empty() { fail .BadRequest }
+    let tasks = p.tasks && v.caps.tasks
+    let across = workspace_page(p, v) && v.channel.is_empty()
+        && v.query.is_empty() && v.state.is_empty() && v.before.is_empty()
+        && (v.compose.is_empty() || v.compose == form_name(.Task))
+        && (thread.is_empty() || !v.focus.is_empty())
+    if !v.focus.is_empty() {
+        if !across || thread.is_empty() { fail .BadRequest }
+        if !v.channels.contains(v.focus) { fail .NotFound }
+    }
+    if !across && v.channel.is_empty() { v.channel = v.channels[0].clone() }
+    v.query = v.query.trim()
+    if !tasks { v.state = "" }
+    let channel = if across { v.focus.clone() } else { v.channel.clone() }
+    Query {
+        channel: if channel.is_empty() { v.channels[0].clone() } else { channel },
+        limit: if across { p.across } else if tasks || v.caps.threads { p.limit } else { 0 },
+        events: if !across && v.caps.events { p.events } else { 0 },
+        tasks, labels: p.labels.clone(), text: v.query.clone(), state: v.state.clone(),
+        before: v.before.clone(), thread: thread.clone(), full,
+    }
+}
+
+pub struct App {
+    name: str
+    pages: Vec<Page>
+}
+
+/// Build the same page definitions at startup and on each worker. The
+/// renderer function pointers in Page stay local to the calling thread.
+pub shareable service Dashboard {
+    fn app() -> App
+}
+
+pub fn App.validate(app: App) fails { Error } {
+    if app.name.trim().is_empty() { fail .BadRequest }
+    let paths = Set.new<str>()
+    for p in app.pages {
+        if p.title.trim().is_empty() || !p.path.starts_with("/") || p.path.starts_with("/_bb") || p.path.contains("//")
+            || p.limit > MAX_ROWS || p.events > MAX_EVENTS || p.across > MAX_ROWS || p.across > 0 && !p.tasks
+            || !paths.insert(p.path.clone()) { fail .BadRequest }
+        for b in std.bytes.of_str(p.path) {
+            if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' { fail .BadRequest }
+        }
+    }
+    if !paths.contains("/") { fail .BadRequest }
+}
+
+pub fn App.page(app: App, path: str, caps: Capabilities) -> view Page from { app } fails { Error } {
+    for p in app.pages {
+        if p.path == path && p.available(caps) { return p }
+    }
+    fail .NotFound
+}

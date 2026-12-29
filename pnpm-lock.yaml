@@ -12,17 +12,11 @@ importers:
         specifier: 0.89.0
         version: 0.89.0
     devDependencies:
-      '@fontsource-variable/geist':
-        specifier: 6.0.1
-        version: 6.0.1
       playwright-core:
         specifier: 1.66.0
         version: 1.66.0
 
 packages:
-
-  '@fontsource-variable/geist@6.0.1':
-    resolution: {integrity: sha512-4/ativG71vj54y7bqfHT6PvSzTmKAIQSg8h9ESi0PeSIdCzwrlrcGW/H9P3yE9UkJ3V1ef6U5XSqrZyKzYzgYw==}
 
   '@vercel/board@0.89.0':
     resolution: {integrity: sha512-zRrL7Sq7n8PzF+OBbPjtwb6rrZYc83OYmq3O+VciObqLFzxVFKkg7BUcSlQNRoV/Npoy3Q/XXPISfcn3IbHdAA==}
@@ -152,8 +146,6 @@ packages:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
-
-  '@fontsource-variable/geist@6.0.1': {}
 
   '@vercel/board@0.89.0':
     dependencies:

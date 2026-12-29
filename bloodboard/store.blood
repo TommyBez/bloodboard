@@ -1,0 +1,91 @@
+namespace bloodboard
+
+/// Dashboard capabilities. Authorization belongs to the store on every call.
+@derive(Copy, std.Json)
+pub struct Capabilities {
+    tasks: bool = false
+    threads: bool = false
+    events: bool = false
+    detail: bool = false
+    full_summaries: bool = false
+    dependencies: bool = false
+    live: bool = false
+    posts: bool = false
+    controls: bool = false
+}
+
+@derive(Copy, Show)
+pub enum Error { BadRequest, Forbidden, NotFound, Conflict, Unavailable, Unsupported }
+
+/// The host resolves the channel against its allowlist before dispatch.
+pub struct Query {
+    channel: str
+    limit: u64 = 50
+    tasks: bool = false
+    labels: Vec<str> = []
+    events: u64 = 0
+    text: str = ""
+    state: str = ""
+    before: str = ""
+    thread: str = ""
+    full: bool = false
+}
+
+priv fn matches_task(q: Query, m: Message) -> bool {
+    (!q.tasks || m.task.is_some()) && (q.state.is_empty() || q.state == m.state())
+}
+
+/// Match metadata after a store has applied its own text search and pagination.
+pub fn Query.matches_metadata(q: Query, m: Message) -> bool {
+    matches_task(q, m) && m.matches_labels(q.labels)
+}
+
+pub fn Message.matches_labels(m: Message, filters: [str]) -> bool {
+    for filter in filters {
+        if (try filter.split_once("=")) is .Ok(pair) {
+            let value = m.label(pair.before)
+            if value.is_empty() || !pair.after.split("|").contains(value) { return false }
+        } else {
+            let found = for label in m.labels {
+                if label.key == filter { break true }
+            } else { false }
+            if !found { return false }
+        }
+    }
+    true
+}
+
+pub struct Data {
+    threads: Vec<Thread> = []
+    events: Vec<Event> = []
+    detail: Option<Detail> = .None
+    cursor: str = ""
+    older: str = ""
+}
+
+pub shareable service Store {
+    fn capabilities() -> Capabilities
+    fn read(q: Query) -> Data fails { Error }
+}
+
+pub struct Change {
+    changed: bool
+    cursor: str
+}
+
+pub shareable service Updates default Updates.Disabled {
+    fn poll(channel: str, after: str) -> Change fails { Error }
+}
+
+pub layer Updates.Disabled: Updates {
+    fn poll(_channel: str, _after: str) -> Change fails { Error } { fail .Unsupported }
+}
+
+pub fn Query.valid(q: Query, c: Capabilities) -> bool {
+    if q.channel.is_empty() || q.limit > MAX_ROWS || q.events > MAX_EVENTS { return false }
+    if q.tasks && !c.tasks || !q.tasks && q.limit > 0 && !c.threads { return false }
+    if q.events > 0 && !c.events || !q.thread.is_empty() && !c.detail { return false }
+    q.state.is_empty() || q.tasks && !state_name(q.state).is_empty()
+}
+
+pub bundle ReadOnly = { Writer.Disabled, Updates.Disabled }

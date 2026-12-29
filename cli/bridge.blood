@@ -1,0 +1,57 @@
+namespace runner
+
+priv fn serve_board(name: str, mode: str)
+    needs { bloodboard.Dashboard, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, bloodboard.Error, http.WorkerLimitExceeded, http.RouteConflict } {
+    let socket = port(std.os.env("BLOODBOARD_SDK_PORT") ?? fail .BadRequest)?
+    let key = std.os.env("BLOODBOARD_SDK_KEY") ?? fail .BadRequest
+    let actor = std.os.env("BLOODBOARD_SDK_ACTOR") ?? ""
+    let channels = (std.os.env("BLOODBOARD_CHANNELS") ?? fail .BadRequest).split(",")
+    let source = match mode {
+        "demo" => "Demo board", "local" => "Local board", "vercel" => "Vercel Board",
+        _ => fail .BadRequest,
+    }
+    let cfg = config(name, source, channels, true, "vercel")?
+    let oidc = mode == "vercel" && (std.os.env("BLOODBOARD_SDK_OIDC") ?? "") == "1"
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        BoardSession(socket, key, actor, oidc) } { server.serve(cfg)? }
+}
+
+// A Vercel container receives a fresh project identity with the incoming HTTP
+// request. Bind it only to the loopback transport, never to a View or Query.
+priv layer BoardSession(port: u16, key: str, actor: str, oidc: bool): server.Session
+    needs { http.Client, bloodboard.Dashboard, std.sys.Clock, std.tasks.Tasks } {
+    fn respond(cfg: server.Config, req: http.Request) -> http.Response {
+        let token = if oidc { req.header("x-vercel-oidc-token") ?? "" } else { "" }
+        provide { Sdk(port, key, token), vercel.Board(actor), vercel.Actions, vercel.Live } {
+            server.respond(cfg, req)
+        }
+    }
+}
+
+priv layer Sdk(port: u16, key: str, token: str): vercel.Api needs { http.Client } {
+    fn request(channel: str, path: str, body: str) -> str fails { bloodboard.Error } {
+        let url = "http://127.0.0.1:$port$path"
+        let req = if body.is_empty() { http.ClientRequest.get(url) }
+            else { http.ClientRequest.post(url).with_json_body(body) }
+        let auth = req.with_bearer(key) ?? fail .Unavailable
+        let scope = ""
+        std.url.encode_component(mut scope, channel)
+        let scoped = auth.with_header("X-Bloodboard-Channel", scope) ?? fail .BadRequest
+        if !token.is_empty() {
+            scoped = scoped.with_header("X-Vercel-OIDC-Token", token) ?? fail .Unavailable
+        }
+        let bound = scoped.with_timeout(connect_ms: 1000, total_ms: 13000).with_max_response_bytes(16_777_216)
+        let response = http.Client.execute(bound) ?? fail .Unavailable
+        match response.status {
+            200 | 201 => response.text() ?? fail .Unavailable,
+            400 | 422 => fail .BadRequest,
+            401 | 403 => fail .Forbidden,
+            404 => fail .NotFound,
+            409 => fail .Conflict,
+            501 => fail .Unsupported,
+            _ => fail .Unavailable,
+        }
+    }
+}

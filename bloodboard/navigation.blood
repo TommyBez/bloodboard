@@ -1,0 +1,63 @@
+namespace bloodboard
+
+priv fn param(mut url: str, key: str, value: str) {
+    if !value.is_empty() {
+        url.push(if url.contains("?") { "&$key=" } else { "?$key=" })
+        std.url.encode_component(mut url, value)
+    }
+}
+
+pub struct Link {
+    path: str = ""
+    channel: str = ""
+    focus: str = ""
+    thread: str = ""
+    compose: str = ""
+    full: bool = false
+    older: bool = false
+    first: bool = false
+}
+
+/// A different path starts fresh. A link within this page retains filters.
+pub fn View.url(v: View, link: Link = Link {}) -> str {
+    let path = if link.path.is_empty() { v.path.clone() } else { link.path.clone() }
+    with_query(move path, v, link)
+}
+
+priv fn with_query(move href: str, v: View, link: Link = Link {}) -> str {
+    if !v.channel.is_empty() || !link.channel.is_empty() {
+        param(mut href, "channel", if link.channel.is_empty() { v.channel } else { link.channel })
+        if link.path.is_empty() && link.channel.is_empty() {
+            param(mut href, "q", v.query)
+            param(mut href, "state", v.state)
+            if !link.first { param(mut href, "before", if link.older { v.older } else { v.before }) }
+        }
+    } else if !link.thread.is_empty() {
+        param(mut href, "in", if link.focus.is_empty() { v.focus } else { link.focus })
+    }
+    param(mut href, "thread", link.thread)
+    param(mut href, "compose", link.compose)
+    if link.full { param(mut href, "full", "1") }
+    href
+}
+
+pub fn View.thread_link(v: View, id: str, focus: str = "") -> html.Attrs {
+    if !v.caps.detail { return html.Attrs.new() }
+    html.Attrs.new().set("href", v.url(thread: id.clone(), focus: focus.clone()))
+}
+
+pub fn View.pager(v: View) -> html.Html {
+    let links: Vec<html.Html> = []
+    if !v.before.is_empty() {
+        links.push(html"""
+            <a href="${v.url(first: true)}">${icon("left")} Latest</a>
+            """)
+    }
+    if !v.older.is_empty() {
+        links.push(html"""
+            <a href="${v.url(older: true)}">Older ${icon("right")}</a>
+            """)
+    }
+    if links.is_empty() { return html.Html.empty() }
+    html"<nav class=\"pager\" aria-label=\"Pages\">$links</nav>"
+}

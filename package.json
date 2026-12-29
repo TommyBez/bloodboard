@@ -5,23 +5,20 @@
   "private": true,
   "engines": { "node": ">=22.18" },
   "packageManager": "pnpm@11.25.0",
-  "exports": "./runtime/index.mjs",
   "scripts": {
     "blood": "./scripts/blood",
-    "new": "node scripts/new.mjs",
+    "new": "./bb new",
     "build": "./scripts/build",
-    "dev": "pnpm build && pnpm start",
-    "start": "node examples/server.mjs",
+    "dev": "./bb dev",
+    "start": "./bb start",
     "test": "pnpm blood test && pnpm build && node --test tests/*.test.mjs",
     "check": "pnpm blood check && pnpm blood lint",
-    "test:browser": "node --test tests/browser.mjs",
-    "bench": "node tests/bench.mjs"
+    "test:browser": "node --test tests/browser.mjs"
   },
   "dependencies": {
     "@vercel/board": "0.89.0"
   },
   "devDependencies": {
-    "@fontsource-variable/geist": "6.0.1",
     "playwright-core": "1.66.0"
   }
 }

@@ -1,0 +1,63 @@
+namespace bloodboard
+
+// A page boundary belongs to its channel. Keep the continuation link there
+// and make partial counts explicit instead of treating them as totals.
+priv fn window_notice(v: View, paginate: bool = false) -> html.Html {
+    let links: Vec<html.Html> = []
+    for group in v.groups {
+        if group.older.is_empty() { continue }
+        let url = v.url(channel: group.name.clone())
+        if paginate { param(mut url, "before", group.older) }
+        links.push(html"<a href=\"$url\">#${group.name}</a>")
+    }
+    if links.is_empty() { return html.Html.empty() }
+    let text = if paginate { "Browse older tasks in" } else { "Counts cover recent tasks in" }
+    html"<p class=\"window\">$text $links</p>"
+}
+
+priv fn channel_row(v: View, group: Channel) -> html.Html {
+    let agents = Set.new<str>()
+    let people: Vec<html.Html> = []
+    let open: u64 = 0
+    let waiting: u64 = 0
+    let done: u64 = 0
+    for t in group.threads {
+        let m = t.message
+        let state = m.state()
+        if state == "completed" { done += 1; continue }
+        if state.is_empty() || state == "canceled" { continue }
+        open += 1
+        if state == "waiting" { waiting += 1 }
+        let agent = m.assignee()
+        if !agent.is_empty() && agents.insert(agent.clone()) && people.len() < 4 {
+            people.push(html"<span title=\"${actor_name(agent)}\">${avatar(agent)}</span>")
+        }
+    }
+    if agents.len() > people.len() { people.push(html"<span>+${agents.len() - people.len()}</span>") }
+    if people.is_empty() { people.push(html"<span class=\"muted\">—</span>") }
+    html"""
+        <li><a class="channel-row" href="${v.url(channel: group.name.clone())}">
+          <strong><span class="hash">#</span>${group.name}</strong>
+          <span class="roster" aria-label="${agents.len()} assigned">$people</span>
+          <span>$open</span><span>$waiting</span><span>$done</span>${icon("right")}
+        </a></li>
+        """
+}
+
+priv fn directory(v: View) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for group in v.groups { rows.push(channel_row(v, group)) }
+    let body = html"""
+        <div class="channel-row columns">
+          <span>Channel</span><span>Agents</span><span>Open</span><span>Waiting</span><span>Done</span>
+        </div>
+        <ul class="directory">$rows</ul>
+        """
+    panel("Channels", body)
+}
+
+priv fn workspace_panels(v: View) -> html.Html {
+    let inbox = more(v, INBOX_PATH)
+    let needs = panel("Needs attention", attention(v, if inbox.is_empty() { std.u64.MAX } else { 4 }), inbox)
+    html"<div class=\"workspace\">${directory(v)}$needs</div>"
+}

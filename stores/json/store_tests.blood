@@ -1,0 +1,61 @@
+namespace snapshot
+
+test "a small read-only document needs no timestamps, permissions or task metadata" {
+    let source = r#"{"channel":"work","threads":[{"message":{"id":"a","text":"Ship","task":{"state":"ready"}}}]}"#
+    let doc = std.json.decode<Document>(source)?
+    provide { Json(doc) } {
+        let q = bloodboard.Query { channel: "work", tasks: true }
+        let page = bloodboard.Store.read(q)?
+        assert page.threads.len() == 1
+        assert page.threads[0].message.state() == "ready"
+    }
+}
+
+test "label filters, search in replies, channel checks and pagination use the same contract" {
+    let source = r#"{"channel":"work","threads":[{"message":{"id":"a","text":"Docs","labels":[{"key":"area","value":"api"}],"task":{"state":"ready"}},"replies":[{"id":"r","text":"Launch"}]},{"message":{"id":"b","text":"Launch marketing"}},{"message":{"id":"c","text":"Launch","labels":[{"key":"area","value":"web"}],"task":{"state":"ready"}}}],"events":[{"kind":"message.posted","id":"b","author":"me","text":"Hello"},{"kind":"task.created","id":"c","author":"you","text":"Launch"}]}"#
+    let doc = parse(source)?
+    provide { Json(doc), bloodboard.ReadOnly } {
+        let q = bloodboard.Query {
+            channel: "work", tasks: true, text: "LAUNCH", state: "ready",
+            labels: ["area=web|api"], events: 3, limit: 1,
+        }
+        let first = bloodboard.verify(q)?
+        assert first.threads[0].message.id == "a"
+        assert first.events.len() == 1 && first.events[0].id == "c"
+        assert !first.older.is_empty()
+        q.before = first.older.clone()
+        q.thread = "a"
+        let second = bloodboard.verify(q)?
+        assert second.threads[0].message.id == "c"
+        assert second.detail.is_some() && second.older.is_empty()
+        q.before = "bad"
+        assert (try bloodboard.Store.read(q)) is .Err(.BadRequest)
+        q.channel = "other"
+        assert (try bloodboard.Store.read(q)) is .Err(.NotFound)
+    }
+}
+
+test "snapshot rejects duplicate roots and references to unknown threads" {
+    assert (try parse(r#"{"channel":"dev","threads":[{"message":{"id":"a","text":"1"}},{"message":{"id":"a","text":"2"}}]}"#)) is .Err(.BadRequest)
+    assert (try parse(r#"{"channel":"dev","events":[{"id":"a","kind":"x","author":"u","text":"t"}]}"#)) is .Err(.BadRequest)
+    assert (try parse(r#"{"channel":""}"#)) is .Err(.BadRequest)
+}
+
+test "snapshots keep only the latest fifty replies unless full history is requested" {
+    let d = bloodboard.Detail { message: bloodboard.Message { id: "a", text: "Discussion" } }
+    let i: u64 = 0
+    while i < 53 {
+        d.replies.push(bloodboard.Message { id: "r-$i", text: "$i" })
+        i += 1
+    }
+    let doc = Document { channel: "dev", threads: [d] }
+    provide { Json(doc) } {
+        let q = bloodboard.Query { channel: "dev", thread: "a" }
+        let page = bloodboard.verify(q)?
+        assert page.threads[0].replies == 53
+        assert page.detail is .Some(detail) && detail.older && detail.replies[0].id == "r-3"
+        q.full = true
+        let full = bloodboard.verify(q)?
+        assert full.detail is .Some(detail) && !detail.older && detail.replies.len() == 53
+    }
+}

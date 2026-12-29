@@ -1,0 +1,102 @@
+namespace vercel
+
+priv fn same_request(url: str, expected: str) -> bool {
+    let .Ok(a) = try url.split_once("?") else { return url == expected }
+    let .Ok(b) = try expected.split_once("?") else { return false }
+    let actual = a.after.split("&")
+    let wanted = b.after.split("&")
+    actual.sort()
+    wanted.sort()
+    a.before == b.before && actual == wanted
+}
+
+priv layer Exchange(path: str, response: str, expected: str): Api {
+    fn request(channel: str, url: str, body: str) -> str fails { bloodboard.Error } {
+        if channel != "dev/api" || !same_request(url, path) || body != expected { fail .Unavailable }
+        response.clone()
+    }
+}
+
+test "Board owns state, labels, search and pagination in one scoped request" {
+    let path = "/threads?channel=dev%2Fapi&limit=5&label=area%3Dweb%7Capi&label=board.task%3Dclaimed&text=A%26B&before=t%2B1"
+    let raw = r#"{"threads":[{"message":{"id":"m","text":"Build","by":{"actor":"author"},"createdAt":"2026-01-01T00:00:00Z","labels":{"board.task":"claimed","area":"api"},"task":{"state":"claimed","claim":{"actor":"builder","token":"private"},"needs":["p"]},"blocks":[{"schema":"checks","version":1,"data":{"ok":3}}]},"replies":0}],"cursor":"next","older":"page"}"#
+    provide { Exchange(path, raw, ""), Board("") } {
+        let q = bloodboard.Query {
+            channel: "dev/api", limit: 5, tasks: true, state: "claimed",
+            labels: ["area=web|api"], text: "A&B", before: "t+1",
+        }
+        let data = bloodboard.verify(q)?
+        assert data.cursor == "next" && data.older == "page"
+        let m = data.threads[0].message
+        assert m.assignee() == "builder"
+        assert m.at == 1_767_225_600_000
+        assert m.labels.len() == 1 && m.label("area") == "api"
+        assert m.blocks[0].json == r#"{"ok":3}"#
+        assert !std.json.encode(m).contains("private")
+        assert !bloodboard.Store.capabilities().controls
+    }
+}
+
+priv layer SearchOnly(error: bloodboard.Error): Api {
+    fn request(channel: str, url: str, body: str) -> str fails { bloodboard.Error } {
+        if channel != "dev/api" || !body.is_empty() { fail .BadRequest }
+        let base = "/threads?channel=dev%2Fapi&limit=5"
+        let search = "&text=A%26B&before=t%2B1"
+        if same_request(url, "${base}&label=area%3Dweb%7Capi&label=board.task%3Dready$search") { fail error }
+        if !same_request(url, "$base$search") { fail .BadRequest }
+        let common = r#""text":"A&B","by":{"actor":"test"},"createdAt":"2026-01-01T00:00:00Z""#
+        let ready = r#""task":{"state":"ready"}"#
+        let web = r#""labels":{"area":"web"}"#
+        """
+        {"threads":[
+          {"message":{"id":"a",$common,$web,$ready},"replies":0},
+          {"message":{"id":"b",$common,$web},"replies":0},
+          {"message":{"id":"c",$common,$ready},"replies":0},
+          {"message":{"id":"d",$common,$web,"task":{"state":"blocked"}},"replies":0}
+        ],"cursor":"next","older":"page"}
+        """
+    }
+}
+
+test "hosted text-only search keeps Board's cursor and filters just the returned page" {
+    let q = bloodboard.Query {
+        channel: "dev/api", limit: 5, tasks: true, state: "ready",
+        labels: ["area=web|api"], text: "A&B", before: "t+1",
+    }
+    provide { SearchOnly(.Unsupported), Board("") } {
+        let data = bloodboard.verify(q)?
+        assert data.threads.len() == 1 && data.threads[0].message.id == "a"
+        assert data.cursor == "next" && data.older == "page"
+    }
+    provide { SearchOnly(.Forbidden), Board("") } {
+        assert (try bloodboard.Store.read(q)) is .Err(.Forbidden)
+    }
+}
+
+test "native event query keeps filters and skips events without a visible message" {
+    let path = "/events?channel=dev%2Fapi&last=2&label=area%3Ddocs"
+    let raw = r#"{"events":[{"type":"channel.created","createdAt":"2026-01-01T00:00:00Z"},{"type":"message.posted","createdAt":"2026-01-01T00:00:00Z","message":{"id":"reply","text":"Go","by":{"actor":"me"},"createdAt":"2026-01-01T00:00:00Z","re":"root"}}],"cursor":"c"}"#
+    provide { Exchange(path, raw, ""), Board("") } {
+        let q = bloodboard.Query { channel: "dev/api", limit: 0, events: 2, labels: ["area=docs"] }
+        let data = bloodboard.verify(q)?
+        assert data.events.len() == 1
+        assert data.events[0].id == "root" && data.events[0].kind == "message.replied"
+    }
+}
+
+test "the update feed only returns an opaque cursor and change indicator" {
+    let path = "/events?channel=dev%2Fapi&after=1%2B%2F&wait=5"
+    provide { Exchange(path, r#"{"events":[{"private":"content"}],"cursor":"2"}"#, ""), Live } {
+        let change = bloodboard.Updates.poll("dev/api", "1+/")?
+        assert change.changed && change.cursor == "2"
+    }
+}
+
+test "encode opaque path segments and reject dot segments before transport" {
+    let cmd = bloodboard.Command { channel: "dev/api", action: .Block, id: "m?x/", text: "needs approval" }
+    provide { Exchange("/tasks/m%3Fx%2F/block", "{}", r#"{"reason":"needs approval"}"#), Actions } {
+        assert bloodboard.Writer.apply(cmd)? == "m?x/"
+        cmd.id = ".."
+        assert (try bloodboard.Writer.apply(cmd)) is .Err(.BadRequest)
+    }
+}

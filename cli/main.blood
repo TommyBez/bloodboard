@@ -1,0 +1,80 @@
+namespace runner
+
+priv fn asset(path: str, mime: str, file: str) -> server.Asset needs { std.sys.Fs } fails { std.sys.IoError } {
+    server.Asset.new(path, mime, std.sys.Fs.read(file)?)
+}
+
+priv fn assets(name: str, live: bool) -> Vec<server.Asset> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let worlds = asset("/worlds.svg", "image/svg+xml", "runtime/worlds.svg")?
+    let css = std.sys.Fs.read_text("runtime/board.css")?
+    css.push(std.text.replace(std.sys.Fs.read_text("runtime/agents.css")?, worlds.path, worlds.url()))
+    let files = [
+        asset("/_bb/icons.svg", "image/svg+xml", "runtime/icons.svg")?,
+        asset("/_bb/logo.svg", "image/svg+xml", "app/logo.svg")?,
+        worlds,
+    ]
+    if live { files.push(asset("/_bb/live.js", "text/javascript", "runtime/live.js")?) }
+    css.push(std.sys.Fs.read_text(".build/$name.css")?)
+    files.push(server.Asset.new("/_bb/board.css", "text/css", std.bytes.of_str(css)))
+    files
+}
+
+priv fn port(value: str) -> u16 fails { bloodboard.Error } {
+    let n = std.num.parse_u64(value) ?? fail .BadRequest
+    if n > 65535 { fail .BadRequest }
+    n.to_u16()
+}
+
+priv fn config(name: str, source: str, channels: [str], supports_live: bool, icon: str = "") -> server.Config
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodboard.Error } {
+    let updates = std.os.env("BLOODBOARD_LIVE") ?? "1"
+    if updates != "0" && updates != "1" { fail .BadRequest }
+    let live = supports_live && updates == "1"
+    server.Config {
+        title: (std.os.env("BLOODBOARD_TITLE") ?? "").trim(),
+        origin: std.os.env("BLOODBOARD_ORIGIN") ?? "",
+        proxy_key: std.os.env("BLOODBOARD_PROXY_KEY") ?? "",
+        container: (std.os.env("BLOODBOARD_CONTAINER") ?? "") == "1",
+        port: port(std.os.env("PORT") ?? "3000")?, source: source.clone(), source_icon: icon.clone(),
+        channels: channels.to_vec(), live, assets: assets(name, live)?,
+    }
+}
+
+/// Serve the caller's store. This path does not require the Board SDK.
+pub fn serve(name: str, source: str, channels: [str], source_icon: str = "")
+    needs { bloodboard.Dashboard, bloodboard.Store, bloodboard.Writer, bloodboard.Updates, std.sys.Env, std.sys.Fs,
+        std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, bloodboard.Error, http.WorkerLimitExceeded, http.RouteConflict } {
+    let cfg = config(name, source, channels, bloodboard.Store.capabilities().live, source_icon)?
+    // Replacing the default app with a custom store must not inherit the
+    // bundled JSON sample's exception to the container access policy.
+    if cfg.container && (cfg.origin.is_empty() || (std.os.env("BLOODBOARD_MODE") ?? "") != "custom") {
+        fail .BadRequest
+    }
+    provide { server.Session.Local } { server.serve(cfg)? }
+}
+
+priv fn launch(name: str)
+    needs { bloodboard.Dashboard, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, bloodboard.Error, http.WorkerLimitExceeded, http.RouteConflict } {
+    let mode = std.os.env("BLOODBOARD_MODE") ?? "json"
+    if mode == "json" {
+        let file = std.os.env("BLOODBOARD_FILE") ?? "examples/board.json"
+        let doc = snapshot.parse(std.sys.Fs.read_text(file)?)?
+        let cfg = config(name, "JSON", [doc.channel.clone()], false)?
+        provide { snapshot.Json(doc), bloodboard.ReadOnly, server.Session.Local } { server.serve(cfg)? }
+    } else {
+        serve_board(name, mode)?
+    }
+}
+
+pub fn run(name: str = "console") -> u8
+    needs { bloodboard.Dashboard, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    try { launch(name)?; 0 } catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Could not open $path or bind the local server."); 1 }
+        bloodboard.Error.BadRequest => { std.sys.Stdio.eprintln("Invalid dashboard, environment or JSON document."); 1 }
+        _ => { std.sys.Stdio.eprintln("Could not start Bloodboard."); 1 }
+    }
+}

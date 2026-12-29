@@ -1,0 +1,53 @@
+namespace server
+
+pub struct Config {
+    title: str = ""
+    port: u16 = 3000
+    origin: str = ""
+    proxy_key: str = ""
+    container: bool = false
+    source: str
+    source_icon: str = ""
+    live: bool = true
+    channels: Vec<str>
+    assets: Vec<Asset> = []
+}
+
+priv fn validate_config(cfg: Config) fails { bloodboard.Error } {
+    if cfg.channels.is_empty() { fail .BadRequest }
+    let names = Set.new<str>()
+    for name in cfg.channels {
+        if name.is_empty() || !names.insert(name.clone()) { fail .BadRequest }
+    }
+    if !cfg.proxy_key.is_empty() && (cfg.proxy_key.len() < 32 || cfg.origin.is_empty()) { fail .BadRequest }
+    validate_origin(cfg.origin)?
+}
+
+priv fn validate_origin(origin: str) fails { bloodboard.Error } {
+    if origin.is_empty() { return }
+    let url = std.url.parse(origin) ?? fail .BadRequest
+    if url.scheme != "https" || url.host.is_empty() || url.origin() != origin { fail .BadRequest }
+}
+
+// Use the configured HTTPS origin behind a trusted ingress. Forwarded
+// headers must never be able to change which host or form origin we accept.
+priv fn origin_for(cfg: Config, name: str) -> str fails { bloodboard.Error } {
+    if !cfg.origin.is_empty() {
+        if "https://$name" != cfg.origin { fail .Forbidden }
+        return cfg.origin.clone()
+    }
+    let suffix = if cfg.port == 80 { "" } else { ":${cfg.port}" }
+    if name != "127.0.0.1$suffix" && name != "localhost$suffix" { fail .Forbidden }
+    "http://$name"
+}
+
+// The upstream authenticates viewers. In proxy mode reject direct requests,
+// including requests for static assets and the live cursor.
+priv fn authorize(cfg: Config, req: http.Request) -> str fails { bloodboard.Error } {
+    let origin = origin_for(cfg, req.header("host") ?? fail .Forbidden)?
+    if !cfg.proxy_key.is_empty() {
+        let key = req.header("x-bloodboard-key") ?? fail .Forbidden
+        if !std.crypto.ct_eq(std.bytes.of_str(key), std.bytes.of_str(cfg.proxy_key)) { fail .Forbidden }
+    }
+    origin
+}

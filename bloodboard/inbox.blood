@@ -1,0 +1,135 @@
+namespace bloodboard
+
+// Only use edges in the current page. Board owns readiness and may have
+// prerequisites outside this channel, outside this page or invisible to us.
+priv fn waiting_edges(threads: [Thread]) -> Map<str, Vec<u64>> {
+    let waiting = Map.new<str, Vec<u64>>()
+    for i in 0..threads.len() {
+        if threads[i].message.task is .Some(t) && t.state == "waiting" {
+            for id in t.needs { waiting.push_entry(id.clone(), i) }
+        }
+    }
+    waiting
+}
+
+priv fn impact(waiting: Map<str, Vec<u64>>, threads: [Thread], root: u64) -> u64 {
+    if waiting.is_empty() { return 0 }
+    let pending: Vec<u64> = [root]
+    let seen = Set.new<u64>()
+    let _ = seen.insert(root)
+    let i: u64 = 0
+    while i < pending.len() {
+        let id = threads[pending[i]].message.id
+        if waiting.get_view(id) is .Some(next) {
+            for n in next { if seen.insert(n) { pending.push(n) } }
+        }
+        i += 1
+    }
+    pending.len() - 1
+}
+
+@derive(Copy)
+priv struct Decision { group: u64, index: u64, impact: u64 }
+
+/// Rank by impact across channels, counting dependencies within each window.
+pub fn attention(v: View, limit: u64 = std.u64.MAX) -> html.Html {
+    let items: Vec<Decision> = []
+    for group in 0..window_count(v) {
+        let threads = threads_at(v, group)
+        let waiting = if v.caps.dependencies { waiting_edges(threads) } else { Map.new<str, Vec<u64>>() }
+        for i in 0..threads.len() {
+            let state = threads[i].message.state()
+            if state == "blocked" || state == "failed" {
+                items.push(Decision { group, index: i, impact: impact(waiting, threads, i) })
+            }
+        }
+    }
+    if items.is_empty() { return empty("No blocked or failed tasks on this page.") }
+    items.sort_by_key { d => std.u64.MAX - d.impact }
+    let rows: Vec<html.Html> = []
+    for item in items {
+        if rows.len() == limit { break }
+        let m = threads_at(v, item.group)[item.index].message
+        rows.push(decision_row(v, m, item.impact, channel_at(v, item.group)))
+    }
+    html"<ol class=\"decisions\">$rows</ol>"
+}
+
+priv fn decision_row(v: View, m: Message, count: u64, channel: str) -> html.Html {
+    let .Some(task) = m.task else { return html.Html.empty() }
+    let waiting = if count == 0 { html.Html.empty() }
+        else if count == 1 { html"<span class=\"impact\">1 task waiting</span>" }
+        else { html"<span class=\"impact\">$count tasks waiting</span>" }
+    let open = if v.caps.detail { icon("right") } else { html.Html.empty() }
+    html"""
+        <li><a class="decision" ${v.thread_link(m.id, channel)}>
+          ${status(task.state)}${origin(channel)}
+          <div><h3>${m.title()}</h3><p>${task.reason}</p></div>
+          $waiting$open
+        </a></li>
+        """
+}
+
+priv fn node(v: View, m: Message, channel: str) -> html.Html {
+    html"""
+        <a class="node" ${v.thread_link(m.id, channel)}>
+          ${status(m.state())}<span>${m.title()}</span>
+        </a>
+        """
+}
+
+pub fn dependencies(v: View) -> html.Html {
+    if !v.caps.dependencies { return html.Html.empty() }
+    let maps: Vec<html.Html> = []
+    for i in 0..window_count(v) {
+        maps.push(dependency_map(v, threads_at(v, i), channel_at(v, i)))
+    }
+    html"$maps"
+}
+
+priv fn dependency_map(v: View, threads: [Thread], channel: str) -> html.Html {
+    let by_id = Map.new<str, u64>()
+    for i in 0..threads.len() { by_id.insert(threads[i].message.id.clone(), i) }
+    let paths: Vec<html.Html> = []
+    for thread in threads {
+        let m = thread.message
+        let .Some(task) = m.task else { continue }
+        if task.needs.is_empty() || task.state == "completed" || task.state == "canceled" { continue }
+        let inputs: Vec<html.Html> = []
+        for id in task.needs {
+            if by_id.get_cloned(id) is .Some(i) {
+                inputs.push(node(v, threads[i].message, channel))
+            } else {
+                inputs.push(html"<span class=\"node muted\">#$id · Outside this page</span>")
+            }
+        }
+        paths.push(html"""
+            <li class="edge">
+              <div class="inputs" aria-label="Prerequisites">$inputs</div>
+              <span class="arrow" aria-label="Required by">${icon("right")}</span>
+              ${node(v, m, channel)}
+            </li>
+            """)
+    }
+    if paths.is_empty() { return html.Html.empty() }
+    let body = html"<ul class=\"graph\">$paths</ul>"
+    if channel.is_empty() { return panel("Dependency map", body) }
+    panel("Dependency map · #$channel", body, v.url(channel: channel.clone()))
+}
+
+pub fn inbox(v: View) -> html.Html {
+    let scope = if v.groups.is_empty() { "On this page" } else { "Across ${v.groups.len()} channels" }
+    let waiting = v.count("waiting")
+    let blocked = v.count("blocked")
+    let failed = v.count("failed")
+    html"""
+        <div class="inbox">
+          <div class="tally"><span>$scope</span>
+            <strong>$blocked blocked</strong><strong>$failed failed</strong><strong>$waiting waiting</strong>
+          </div>
+          ${window_notice(v, true)}
+          ${panel("Needs attention", attention(v))}
+          ${dependencies(v)}
+        </div>
+        """
+}

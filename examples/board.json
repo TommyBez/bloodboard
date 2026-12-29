@@ -1,0 +1,22 @@
+{
+  "channel": "engineering",
+  "threads": [
+    {"message": {"id": "cache", "text": "Optimize edge cache headers", "author": "Alex", "task": {"state": "claimed", "holder": "atlas"}, "labels": [{"key": "area", "value": "infra"}]}, "replies": [{"id": "cache-1", "author": "Atlas", "actor": "atlas", "text": "Cache hits are up on the staging build."}]},
+    {"message": {"id": "copy", "author": "Alex", "text": "Review pricing page copy", "task": {"state": "blocked", "assigned": "scout", "reason": "Confirm the monthly price before publishing."}, "labels": [{"key": "area", "value": "marketing"}]}, "replies": [{"id": "r1", "author": "Scout", "actor": "scout", "text": "Two versions of the pricing page have different amounts."}]},
+    {"message": {"id": "mobile", "text": "Polish mobile navigation", "author": "Alex", "task": {"state": "claimed", "holder": "nova"}, "labels": [{"key": "area", "value": "web"}]}, "replies": [{"id": "mobile-1", "author": "Nova", "actor": "nova", "text": "Adjusted tap targets on smaller screens."}]},
+    {"message": {"id": "webhook", "text": "Validate webhook signatures", "author": "Alex", "task": {"state": "claimed", "holder": "flux"}, "labels": [{"key": "area", "value": "api"}]}, "replies": [{"id": "webhook-1", "author": "Flux", "actor": "flux", "text": "Checking the signature against the staging payload."}]},
+    {"message": {"id": "cold", "text": "Benchmark cold starts", "author": "Alex", "task": {"state": "claimed", "holder": "scout"}}, "replies": [{"id": "cold-1", "author": "Scout", "actor": "scout", "text": "Measuring the first request in each region."}]},
+    {"message": {"id": "publish", "text": "Publish pricing page", "author": "Alex", "task": {"state": "waiting", "needs": ["copy"]}}},
+    {"message": {"id": "announce", "text": "Send the release notes", "author": "Alex", "task": {"state": "waiting", "needs": ["publish", "webhook"]}, "labels": [{"key": "area", "value": "docs"}]}},
+    {"message": {"id": "contrast", "text": "Check dark mode contrast", "author": "Alex", "task": {"state": "failed", "reason": "The secondary button failed the contrast check. Review the new palette and retry."}, "labels": [{"key": "area", "value": "design"}]}},
+    {"message": {"id": "checks", "text": "Run checkout regression suite", "author": "Alex", "task": {"state": "completed", "result": "36 checks passed."}, "labels": [{"key": "area", "value": "qa"}]}}
+  ],
+  "events": [
+    {"id": "copy", "kind": "task.blocked", "author": "Scout", "actor": "scout", "text": "Confirm the monthly price before publishing."},
+    {"id": "cache", "kind": "message.replied", "author": "Atlas", "actor": "atlas", "text": "Cache hits are up on the staging build."},
+    {"id": "mobile", "kind": "message.replied", "author": "Nova", "actor": "nova", "text": "Adjusted tap targets on smaller screens."},
+    {"id": "webhook", "kind": "task.claimed", "author": "Flux", "actor": "flux", "text": "Validate webhook signatures"},
+    {"id": "contrast", "kind": "task.failed", "author": "Flux", "actor": "flux", "text": "Check dark mode contrast"},
+    {"id": "checks", "kind": "task.completed", "author": "Flux", "actor": "flux", "text": "36 checks passed."}
+  ]
+}

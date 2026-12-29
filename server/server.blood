@@ -1,0 +1,123 @@
+namespace server
+
+/// A session supplies the store for one request. A hosted adapter can bind
+/// request credentials here, before any page queries the store.
+pub shareable service Session {
+    fn respond(cfg: Config, req: http.Request) -> http.Response
+}
+
+pub layer Session.Local: Session
+    needs { bloodboard.Dashboard, bloodboard.Store, bloodboard.Writer, bloodboard.Updates, std.sys.Clock, std.tasks.Tasks } {
+    fn respond(cfg: Config, req: http.Request) -> http.Response {
+        server.respond(cfg, req)
+    }
+}
+
+pub fn respond(cfg: Config, req: http.Request) -> http.Response
+    needs { bloodboard.Dashboard, bloodboard.Store, bloodboard.Writer, bloodboard.Updates, std.sys.Clock, std.tasks.Tasks } {
+    let app = bloodboard.Dashboard.app()
+    if !cfg.title.is_empty() { app.name = cfg.title.clone() }
+    try { page(app, cfg, req)? } catch { e => error_response(e) }
+}
+
+priv layer Pages(app: bloodboard.App, cfg: Config): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let i: u32 = 0
+        for p in app.pages {
+            b.add_with_plan(.Get, p.path, i, .Worker {})?
+            i += 1
+            b.add_with_plan(.Post, p.path, i, .Worker { max_bytes: .Some(FORM_LIMIT) })?
+            i += 1
+        }
+        for file in cfg.assets {
+            b.add(.Get, file.path, i)?
+            i += 1
+        }
+        b.add(.Get, HEALTH, i)?
+        b.add_with_plan(.Get, READY, i + 1, .Worker {})?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        try { asset(cfg, req)? } catch { e => error_response(e) }
+    }
+}
+
+priv layer Workers(cfg: Config, polls: http.OffloadGate): http.WorkerHandler needs { Session } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let response = if req.method() == .Get && req.header(AFTER).is_some() {
+            try {
+                let permit = polls.try_acquire()?
+                defer permit.release()
+                Session.respond(cfg, req)
+            } catch { e => private_response(e.to_response()) }
+        } else {
+            Session.respond(cfg, req)
+        }
+        .Reply(move response)
+    }
+}
+
+// Use the portable reactor on both Linux and macOS. In Blood 0.0.26 the
+// Linux-only io_uring branch of serve_exchange_on fails ownership checking.
+priv fn dispatch(listener: std.os.Fd, banner: str)
+    needs { http.Exchange, http.WorkerLane, http.SseHub, http.PipeLane,
+        std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict, bloodboard.Error } {
+    let routes = http.compile_exchange()?
+    std.sys.Net.set_nonblocking(listener, true)?
+    let sockets = http.SocketTransport { listener: listener.borrow().raw_fd() }
+    // Protected ingress adds routing, authentication and tracing headers.
+    let limits = http.Config { max_headers: 128, max_head: 32_768, max_body: FORM_LIMIT, read_progress_ms: 10_000 }
+    let reactor = http.Reactor.open(limits, sockets.listener, 256)?
+    defer reactor.close_sockets(sockets)
+    defer reactor.release_pipe_lane()
+    let id = reactor.id()
+    if http.WorkerLane.is_active() {
+        let wake = http.OffloadWake.from_waker(reactor.waker()?)
+        if !http.WorkerLane.claim_reactor(id, move wake) { fail .Unavailable }
+    }
+    defer http.WorkerLane.release_reactor(id)
+    let session = http.ExchangeSession.new()
+    defer session.close()
+    let dates = http.DateCache.new()
+    std.sys.Stdio.eprintln(banner)
+    while !std.tasks.scope_cancelled() {
+        reactor.wait_until(std.sys.Clock.now() / 1_000_000, .None)?
+        reactor.dispatch_exchange_sockets(sockets, routes, session, dates.now())?
+    }
+}
+
+pub fn serve(cfg: Config)
+    needs { bloodboard.Dashboard, Session, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { bloodboard.Error, http.RouteConflict, std.sys.IoError, http.WorkerLimitExceeded } {
+    let app = bloodboard.Dashboard.app()
+    app.validate()?
+    validate_config(cfg)?
+    let listener = http.listen_on(if cfg.container { http.ANY_ADDR } else { http.LOOPBACK }, cfg.port)?
+    defer std.sys.Net.close_quiet(move listener)
+    let config = cfg.clone()
+    config.port = std.sys.Net.local_port(listener)?
+    let port = config.port
+    let address = if cfg.origin.is_empty() { "http://127.0.0.1:$port" } else { cfg.origin.clone() }
+    let banner = "Bloodboard (${cfg.source})  $address"
+    // Keep store I/O off the reactor and reserve capacity for navigation and
+    // forms even when many tabs are waiting for Board events.
+    let workers = std.num.min(16u64, http.WorkerPool.max_workers())
+    let polls = http.OffloadGate.new(max_in_flight: std.num.max(1u64, workers * 3 / 4))
+    defer polls.release()
+    provide { Pages(app, config), http.Exchange.FromApp, Workers(config, polls),
+        http.SseHub.None, http.PipeLane.None } {
+        let pool = http.WorkerPool.new(workers: workers)?
+        defer pool.release()
+        scope {
+            let work = fork { pool.run() }
+            defer std.tasks.Task.join_ok(move work)
+            defer pool.close()
+            provide { http.WorkerLane.FromPool(pool) } {
+                dispatch(listener, banner)?
+            }
+        }
+    }
+}

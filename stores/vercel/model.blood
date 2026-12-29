@@ -1,0 +1,183 @@
+namespace vercel
+
+// Decode just the public fields the UI uses. Board owns the wire schema.
+@derive(std.Json)
+priv struct Author {
+    actor: str
+    profile: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Actor {
+    id: str = ""
+    handle: str = ""
+    name: str = ""
+}
+
+@derive(std.Json)
+priv struct Claim { actor: str }
+
+@derive(std.Json)
+priv struct Reason { reason: str }
+
+@derive(std.Json)
+priv struct Task {
+    state: str
+    owner: str = ""
+    by: str = ""
+    @std.Json(rename: "for") assigned: Option<str> = .None
+    claim: Option<Claim> = .None
+    blocked: Option<Reason> = .None
+    result: Option<str> = .None
+    reason: Option<str> = .None
+    needs: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Attachment { name: str }
+
+@derive(std.Json)
+priv struct Block {
+    schema: str
+    version: u64
+    data: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Message {
+    id: str
+    text: str
+    by: Author
+    author: Option<Actor> = .None
+    @std.Json(rename: "createdAt") created_at: str
+    re: Option<str> = .None
+    deleted: bool = false
+    attachments: Vec<Attachment> = []
+    labels: Map<str, str> = Map.new<str, str>()
+    blocks: Vec<Block> = []
+    task: Option<Task> = .None
+}
+
+@derive(std.Json)
+priv struct Thread {
+    message: Message
+    replies: u64
+    last: Option<Message> = .None
+}
+
+@derive(std.Json)
+priv struct Threads {
+    threads: Vec<Thread>
+    cursor: str
+    older: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Detail {
+    message: Message
+    replies: Vec<Message>
+}
+
+@derive(std.Json)
+priv struct Event {
+    @std.Json(rename: "type") kind: str
+    @std.Json(rename: "createdAt") created_at: str
+    actor: Option<Actor> = .None
+    message: Option<Message> = .None
+}
+
+@derive(std.Json)
+priv struct Feed {
+    events: Vec<Event>
+    cursor: str
+}
+
+priv fn millis(iso: str) -> u64 {
+    let time = std.time.parse_rfc3339(iso) ?? return 0
+    std.num.max(0i64, time.ns / 1_000_000).to_u64()
+}
+
+priv fn Actor.display(a: Actor, fallback: str) -> str {
+    if !a.handle.is_empty() { return a.handle.clone() }
+    if !a.name.is_empty() { return a.name.clone() }
+    fallback.clone()
+}
+
+priv fn Message.author_name(m: Message) -> str {
+    if m.by.profile is .Some(p) { return p.clone() }
+    if m.author is .Some(a) { return a.display(m.by.actor) }
+    m.by.actor.clone()
+}
+
+priv fn Message.to_message(m: Message, actor: str) -> bloodboard.Message {
+    let text = if m.deleted { "Deleted message" }
+        else if !m.text.is_empty() { m.text.clone() }
+        else if m.attachments.get_view(0) is .Some(a) { a.name.clone() }
+        else { "Untitled" }
+    let out = bloodboard.Message {
+        id: m.id.clone(), text, actor: m.by.actor.clone(), author: m.author_name(), at: millis(m.created_at),
+    }
+    if m.deleted { return out }
+    m.labels.for_each { key, value =>
+        if !key.starts_with("board.") {
+            out.labels.push(bloodboard.Label { key: key.clone(), value: value.clone() })
+        }
+    }
+    for b in m.blocks {
+        out.blocks.push(bloodboard.Block { schema: b.schema.clone(), version: b.version, json: b.data.encode() })
+    }
+    if m.task is .Some(t) {
+        out.task = .Some(bloodboard.Task {
+            editable: !actor.is_empty() && (actor == t.owner || actor == t.by),
+            state: t.state.clone(), assigned: t.assigned.clone() ?? "",
+            holder: if t.claim is .Some(c) { c.actor.clone() } else { "" },
+            reason: if t.blocked is .Some(r) { r.reason.clone() } else { t.reason.clone() ?? "" },
+            result: t.result.clone() ?? "", needs: t.needs.clone(),
+        })
+    }
+    out
+}
+
+priv fn summaries(raw: str, actor: str) -> bloodboard.Data fails { bloodboard.Error } {
+    let page = std.json.decode<Threads>(raw) ?? fail .Unavailable
+    let out = bloodboard.Data { cursor: page.cursor.clone(), older: page.older.clone() ?? "" }
+    let i = page.threads.len()
+    while i > 0 {
+        i -= 1
+        let t = page.threads[i]
+        let last: Option<bloodboard.Message> = if t.last is .Some(m) { .Some(m.to_message(actor)) } else { .None }
+        out.threads.push(bloodboard.Thread { message: t.message.to_message(actor), replies: t.replies, last })
+    }
+    out
+}
+
+priv fn recent(raw: str, mut out: bloodboard.Data) fails { bloodboard.Error } {
+    let feed = std.json.decode<Feed>(raw) ?? fail .Unavailable
+    if out.cursor.is_empty() { out.cursor = feed.cursor.clone() }
+    let i = feed.events.len()
+    while i > 0 {
+        i -= 1
+        let e = feed.events[i]
+        let .Some(m) = e.message else { continue }
+        if m.deleted || e.kind == "message.posted" && m.task.is_some() { continue }
+        let reply = m.re.is_some() && e.kind == "message.posted"
+        let actor = if e.actor is .Some(a) && !a.id.is_empty() { a.id.clone() } else { m.by.actor.clone() }
+        let author = if e.actor is .Some(a) { a.display(actor) } else { m.author_name() }
+        out.events.push(bloodboard.Event {
+            kind: if reply { "message.replied" } else { e.kind.clone() }, id: m.re.clone() ?? m.id.clone(),
+            author, actor, text: m.text.clone(), at: millis(e.created_at),
+        })
+    }
+}
+
+priv fn detail(raw: str, full: bool, actor: str) -> bloodboard.Detail fails { bloodboard.Error } {
+    let d = std.json.decode<Detail>(raw) ?? fail .Unavailable
+    let start = bloodboard.reply_start(d.replies.len(), full)
+    let replies: Vec<bloodboard.Message> = []
+    let i = start
+    while i < d.replies.len() {
+        replies.push(d.replies[i].to_message(actor))
+        i += 1
+    }
+    bloodboard.Detail { message: d.message.to_message(actor), replies, older: start > 0 }
+}

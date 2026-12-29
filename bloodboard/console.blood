@@ -1,0 +1,83 @@
+namespace bloodboard
+
+priv const OVERVIEW: str = "Overview"
+priv const INBOX_PATH: str = "/inbox"
+priv const TASKS_PATH: str = "/tasks"
+priv const THREADS_PATH: str = "/threads"
+priv const ACTIVITY_PATH: str = "/activity"
+
+priv fn more(v: View, path: str) -> str {
+    if v.paths.contains(path) && v.path != path { return v.url(path: path.clone()) }
+    ""
+}
+
+priv fn overview(v: View) -> html.Html {
+    let title = if v.title == OVERVIEW && v.caps.tasks { "Agent overview" } else { v.title.clone() }
+    let body = if v.groups.is_empty() { channel_panels(v) } else { workspace_panels(v) }
+    html"""
+        ${heading(v, title, !v.caps.tasks)}
+        <div data-live="overview">${window_notice(v)}${agents(v)}$body</div>
+        """
+}
+
+priv fn channel_panels(v: View) -> html.Html {
+    let queue = if v.caps.tasks { panel("Task queue", tasks(v, 7), more(v, TASKS_PATH)) }
+        else if v.caps.threads { panel("Recent threads", threads(v, 7), more(v, THREADS_PATH)) }
+        else { html.Html.empty() }
+    let feed = if v.caps.events { panel("Recent activity", activity(v, 6), more(v, ACTIVITY_PATH)) }
+        else { html.Html.empty() }
+    html"<div class=\"split\">$queue$feed</div>"
+}
+
+priv fn decisions(v: View) -> html.Html {
+    html"""
+        ${heading(v, v.title)}
+        <div data-live="inbox">${inbox(v)}${v.pager()}</div>
+        """
+}
+
+priv fn task_list(v: View) -> html.Html {
+    html"""
+        ${heading(v, v.title)}
+        ${search(v, true)}
+        <section class="panel" data-live="tasks">${tasks(v)}${v.pager()}</section>
+        """
+}
+
+priv fn conversations(v: View) -> html.Html {
+    html"""
+        ${heading(v, v.title, true)}
+        ${search(v)}
+        <section class="panel" data-live="threads">${threads(v)}${v.pager()}</section>
+        """
+}
+
+priv fn feed(v: View) -> html.Html {
+    html"""
+        ${heading(v, v.title)}
+        <section class="panel" data-live="feed">${activity(v, MAX_EVENTS)}</section>
+        """
+}
+
+pub fn overview_page(path: str = "/", title: str = OVERVIEW) -> Page {
+    Page { path: path.clone(), title: title.clone(), body: overview, tasks: true, events: 24, adaptive: true }
+}
+
+pub fn inbox_page(path: str = INBOX_PATH, title: str = "Inbox", labels: [str] = []) -> Page {
+    Page { path: path.clone(), title: title.clone(), icon: "inbox", body: decisions,
+        limit: 100, tasks: true, labels: labels.to_vec() }
+}
+
+pub fn tasks_page(path: str = TASKS_PATH, title: str = "Tasks", labels: [str] = []) -> Page {
+    Page { path: path.clone(), title: title.clone(), icon: "tasks", body: task_list,
+        tasks: true, labels: labels.to_vec() }
+}
+
+pub fn threads_page(path: str = THREADS_PATH, title: str = "Threads", labels: [str] = []) -> Page {
+    Page { path: path.clone(), title: title.clone(), icon: "chat", body: conversations, labels: labels.to_vec() }
+}
+
+pub fn activity_page(path: str = ACTIVITY_PATH, title: str = "Activity", labels: [str] = []) -> Page {
+    Page { path: path.clone(), title: title.clone(), icon: "pulse", body: feed,
+        limit: 0, events: MAX_EVENTS, labels: labels.to_vec() }
+}

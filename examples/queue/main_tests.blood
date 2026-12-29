@@ -1,0 +1,13 @@
+namespace queue
+
+test "job data stays in its channel and reflects the current file" {
+    let q = bloodboard.Query { channel: "work", tasks: true, state: "blocked" }
+    provide { std.sys.MemFs, Jobs("jobs.json") } {
+        std.sys.write_text("jobs.json", r#"[{"id":"a","agent":"nova","title":"Ship","blocked":"Needs review"}]"#)?
+        assert bloodboard.verify(q)?.threads[0].message.assignee() == "nova"
+        std.sys.write_text("jobs.json", "[]")?
+        assert bloodboard.verify(q)?.threads.is_empty()
+        q.channel = "other"
+        assert (try bloodboard.Store.read(q)) is .Err(.NotFound)
+    }
+}

@@ -14,18 +14,36 @@ test "a view can decode a validated Board block into its own Blood type" {
 priv fn fixture() -> View {
     View {
         path: "/tasks", channel: "dev/api", channels: ["dev/api"], source: "Local",
-        writable: true, now: 90_000, cursor: "abc", before: "a+b", older: "c/d",
+        caps: Capabilities { posts: true, controls: true, tasks: true, detail: true }, now: 90_000, cursor: "abc", before: "a+b", older: "c/d",
         query: "x & y", state: "ready", compose: "", threads: [], events: [], detail: .None,
     }
 }
 
 test "links keep the current search and encode opaque Board IDs and cursors" {
     let v = fixture()
-    assert v.url(thread: "msg_1+9#") == "/tasks?channel=dev%2Fapi&q=x%20%26%20y&state=ready&before=a%2Bb&thread=msg_1%2B9%23"
-    assert v.url(older: true).ends_with("&before=c%2Fd")
+    let url = v.url(thread: "msg_1+9#").split_once("?")?
+    assert url.before == "/tasks"
+    let fields = url.after.split("&")
+    fields.sort()
+    assert fields == ["before=a%2Bb", "channel=dev%2Fapi", "q=x%20%26%20y", "state=ready", "thread=msg_1%2B9%23"]
+    assert v.url(older: true).contains("before=c%2Fd")
     assert !v.url(first: true).contains("before")
     assert v.url(channel: "ops") == "/tasks?channel=ops"
     assert v.url(path: "/") == "/?channel=dev%2Fapi"
+    assert v.url(path: "/tasks?state=blocked") == "/tasks?state=blocked&channel=dev%2Fapi"
+}
+
+test "workspace links encode the target once and carry no channel filters" {
+    let v = fixture()
+    v.path = "/inbox"
+    v.channel = ""
+    assert v.url(compose: "task&x") == "/inbox?compose=task%26x"
+    let url = v.url(focus: "a/b", thread: "1&2").split_once("?")?
+    assert url.before == "/inbox"
+    let fields = url.after.split("&")
+    fields.sort()
+    assert fields == ["in=a%2Fb", "thread=1%262"]
+    assert v.url() == "/inbox"
 }
 
 test "user text is escaped and only the first line becomes the task title" {
@@ -52,21 +70,27 @@ test "user text is escaped and only the first line becomes the task title" {
     assert !content.contains("second line")
 }
 
-test "status menu is a real select with the active choice" {
-    let content = search(fixture(), true).into_str()
-    assert content.contains("<select name=\"state\"")
-    assert content.contains("<option value=\"ready\" selected>Ready</option>")
-    assert content.contains("<option value=\"claimed\">In progress</option>")
-    assert content.contains("</select>")
-    assert !search(fixture()).as_str().contains("<select")
-}
-
 test "display local and hosted profiles, including non-ASCII handles" {
     assert actor_name("board:client:nova") == "Nova"
     assert actor_name("vercel:user:123+nova") == "Nova"
     assert actor_name("Élodie") == "Élodie"
     assert actor_name("").is_empty()
     assert portrait("board:client:nova") == portrait("vercel:user:123+nova")
+}
+
+test "channel and workspace cards both prefer the same agent's active claim" {
+    let v = fixture()
+    v.threads = [
+        Thread { message: Message { id: "n", text: "Next", task: .Some(Task { state: "ready", assigned: "nova" }) } },
+        Thread { message: Message { id: "a", text: "Active", task: .Some(Task { state: "claimed", holder: "nova" }) } },
+    ]
+    let single = agents(v).into_str()
+    assert single.contains("Active") && !single.contains("Next")
+    v.groups = [Channel { name: v.channel.clone(), threads: move v.threads }]
+    v.threads = []
+    v.channel = ""
+    let shared = agents(v).into_str()
+    assert shared.contains("Active") && !shared.contains("Next") && shared.contains("#dev/api")
 }
 
 test "relative times handle clock skew and unit boundaries" {
@@ -79,13 +103,12 @@ test "relative times handle clock skew and unit boundaries" {
 
 priv fn sample(v: View) -> html.Html { html"<h1>${v.channel}</h1>" }
 
-test "render reports size without a partial write and rejects malformed input" {
-    let pages = [Page { path: "/tasks", title: "Test", body: sample }]
-    let small: [u8; 2] = [7, 9]
-    let input = std.json.encode(fixture())
-    let required = render(input, mut small, "Demo", pages)
-    assert required > 2
-    assert small[0] == 7 && small[1] == 9
-    assert render("{", mut small, "Demo", pages) == 0
-    assert render("", mut small, "Demo", pages) > 2
+test "routes reject duplicate paths and reserved endpoints" {
+    let home = Page { path: "/", title: "Test", body: sample }
+    let app = App { name: "Test", pages: [home.clone()] }
+    app.validate()?
+    app.pages.push(home)
+    assert (try app.validate()).is_err()
+    app.pages[1].path = "/_bb/health"
+    assert (try app.validate()).is_err()
 }

@@ -1,0 +1,63 @@
+namespace server
+
+// The client carries opaque per-channel positions. Only configuration chooses
+// which channels to read, even when resuming an old or malformed cursor.
+priv fn positions(channels: [str], cursors: [str]) -> str {
+    let saved = Map.new<str, str>()
+    for i in 0..channels.len() {
+        if cursors[i].is_empty() { return "" }
+        saved.insert(channels[i].clone(), cursors[i].clone())
+    }
+    std.json.encode(saved)
+}
+
+priv fn workspace_read(q: bloodboard.Query, mut v: bloodboard.View, live: bool)
+    needs { bloodboard.Store, std.tasks.Tasks } fails { bloodboard.Error } {
+    let channels = v.channels.clone()
+    let focus = v.focus.clone()
+    let results = std.tasks.all_n<bloodboard.Data, bloodboard.Error>(channels.len(), 6) { i =>
+        let part = q.clone()
+        part.channel = channels[i].clone()
+        if part.channel != focus { part.thread = "" }
+        try bloodboard.Store.read(part)
+    }
+    let rows = match results { .Ok(data) => data, .Err(e) => fail e }
+    rows.reverse()
+    let cursors: Vec<str> = []
+    for channel in channels {
+        let data = rows.pop() ?? fail .Unavailable
+        if channel == focus { v.detail = move data.detail }
+        cursors.push(move data.cursor)
+        v.groups.push(bloodboard.Channel { name: channel.clone(), threads: move data.threads, older: move data.older })
+    }
+    if live { v.cursor = positions(channels, cursors) }
+    v.caps.live = !v.cursor.is_empty()
+}
+
+// all_n cancels pending siblings on the first early exit. A changed channel
+// triggers a new read of every window. Only idle polls advance the old cursors.
+@derive(Copy)
+priv enum Wake { Changed, Failed(bloodboard.Error) }
+
+priv fn workspace_poll(channels: [str], after: str) -> bloodboard.Change
+    needs { bloodboard.Updates, std.tasks.Tasks } fails { bloodboard.Error } {
+    let saved = std.json.decode<Map<str, str>>(after) ?? fail .BadRequest
+    if saved.len() != channels.len() { fail .BadRequest }
+    let cursors: Vec<str> = []
+    for channel in channels {
+        let position = saved.lookup_str(channel) ?? fail .BadRequest
+        if position.is_empty() { fail .BadRequest }
+        cursors.push(position)
+    }
+    let result = std.tasks.all_n<str, Wake>(channels.len(), 16) { i =>
+        match try bloodboard.Updates.poll(channels[i], cursors[i]) {
+            .Ok(c) => if c.changed { .Err(.Changed) } else { .Ok(c.cursor) },
+            .Err(e) => .Err(.Failed(e)),
+        }
+    }
+    match result {
+        .Err(.Failed(e)) => fail e,
+        .Err(.Changed) => bloodboard.Change { changed: true, cursor: "" },
+        .Ok(next) => bloodboard.Change { changed: false, cursor: positions(channels, next) },
+    }
+}

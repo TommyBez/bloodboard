@@ -1,7 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for app in examples/*/package.blood; do
-  name=$(basename "$(dirname "$app")")
-  scripts/blood build "$name.render" --release --target wasm32 --emit cdylib -o ".build/$name.wasm"
-done
+
+build_dashboard() {
+  local name=$1 dir="examples/$1"
+  if [[ "$name" == console ]]; then dir=app; fi
+  if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ || ! -f "$dir/package.blood" ]]; then
+    echo "Unknown app '$name'. See examples/ or run ./bb new NAME." >&2
+    exit 1
+  fi
+  scripts/blood build "$name.main" --release -o ".build/$name"
+  cp "$dir/style.css" ".build/$name.css"
+}
+
+if [[ $# -gt 1 ]]; then
+  echo "Usage: ./bb build [app]" >&2
+  exit 1
+elif [[ $# -eq 1 ]]; then
+  build_dashboard "$1"
+else
+  build_dashboard console
+  for manifest in examples/*/package.blood; do
+    build_dashboard "$(basename "$(dirname "$manifest")")"
+  done
+fi

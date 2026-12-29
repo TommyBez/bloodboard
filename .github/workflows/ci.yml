@@ -1,0 +1,43 @@
+name: Check Bloodboard
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  framework:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_CC: clang
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.15.0"
+          package-manager-cache: false
+      - run: npm install -g "$(node -p 'require("./package.json").packageManager')" --ignore-scripts
+      - run: pnpm install --frozen-lockfile
+      - run: shellcheck bb scripts/* tests/*.sh
+      - run: pnpm check
+      - run: pnpm test
+      - run: tests/starter.sh
+      - run: tests/deploy.sh
+      - run: pnpm exec playwright-core install --with-deps chromium firefox webkit
+      - run: pnpm test:browser
+      - run: BROWSER=firefox pnpm test:browser
+      - run: BROWSER=webkit pnpm test:browser
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: docker build -t bloodboard:local-check .
+      - run: tests/container.sh bloodboard:local-check

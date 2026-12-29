@@ -1,0 +1,68 @@
+namespace bloodboard
+
+@derive(Copy, Eq)
+pub enum Action { Post, Reply, Task, Convert, Block, Unblock, Reopen }
+
+pub struct Command {
+    action: Action
+    channel: str
+    id: str
+    text: str
+}
+
+pub shareable service Writer default Writer.Disabled {
+    fn apply(command: Command) -> str fails { Error }
+}
+
+pub layer Writer.Disabled: Writer {
+    fn apply(_command: Command) -> str fails { Error } { fail .Unsupported }
+}
+
+pub fn Capabilities.allows(c: Capabilities, action: Action) -> bool {
+    match action {
+        .Post | .Reply => c.posts,
+        .Task | .Convert | .Block | .Unblock | .Reopen => c.controls,
+    }
+}
+
+priv const FORM_ACTIONS: [(Action, str); 7] = [
+    (.Post, "post"), (.Reply, "reply"), (.Task, "task"), (.Convert, "convert"),
+    (.Block, "block"), (.Unblock, "unblock"), (.Reopen, "reopen"),
+]
+
+priv fn form_name(action: Action) -> str {
+    for (kind, name) in FORM_ACTIONS {
+        if action == kind { return name.clone() }
+    }
+    ""
+}
+
+pub fn Action.parse(value: str) -> Action fails { Error } {
+    for (kind, name) in FORM_ACTIONS {
+        if value == name { return kind }
+    }
+    fail .BadRequest
+}
+
+pub fn Action.creates(action: Action) -> bool {
+    action == .Post || action == .Task
+}
+
+pub fn View.command(v: View, thread: str, action: Action, id: str, text: str, move target: Option<str>) -> Command fails { Error } {
+    if !v.caps.allows(action) { fail .Forbidden }
+    if !action.creates() && id.is_empty() { fail .BadRequest }
+    let body = text.trim()
+    if body.is_empty() && action is .Post | .Reply | .Task | .Block { fail .BadRequest }
+    let channel = v.channel.clone()
+    if channel.is_empty() {
+        if v.compose == form_name(.Task) {
+            if action != .Task || !id.is_empty() { fail .BadRequest }
+            channel = target ?? fail .BadRequest
+            if !v.channels.contains(channel) { fail .NotFound }
+        } else {
+            if v.focus.is_empty() || id != thread || action.creates() { fail .BadRequest }
+            channel = v.focus.clone()
+        }
+    }
+    Command { action, channel, text: body, id: id.clone() }
+}

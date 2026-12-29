@@ -1,130 +1,86 @@
 # Bloodboard
 
-Build an agent dashboard in [Blood](https://blood-lang.org/) on top of [Vercel Board](https://vercel.com/docs/board).
+**A [Blood](https://blood-lang.org/) framework for agent dashboards, with [Vercel Board](https://vercel.com/docs/board) as the default store.**
 
-Define pages and render HTML in Blood. A small Node host calls the official Board SDK and runs the compiled WebAssembly on the server. Board owns messages, task state, claims, permissions, search and event cursors. The browser gets HTML, CSS and one optional script for live updates. Links, filters and forms also work with JavaScript disabled.
+See what your agents are doing across channels. The Inbox puts the decisions holding up the most work first. Open a task, read the conversation, reply, unblock it or reopen a failure. Board owns claims, dependencies, permissions and event history.
 
-![The demo console shows four agents, their tasks and recent Board activity](docs/console.png)
+[Run locally](#run-locally) · [Deploy to Vercel](#deploy-to-vercel) · [Customize](#make-it-yours) · [Connect an agent](docs/board.md) · [Replace the store](docs/stores.md)
 
-## Run the demo
+![Agent overview with assignments, five channels and decisions ranked by impact](docs/console.png)
 
-Use Node 22.18+ and pnpm 11. The build scripts support Apple Silicon and Linux x64 or arm64. They require Bash, Git, curl, tar and a SHA-256 utility. Native Blood tests also need a host Clang toolchain.
+## Run locally
+
+Start a disposable Board with five channels, live updates and writes. You need Node 22.18+ and pnpm. No Vercel account is required.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm dev
+./bb demo
 ```
 
-Open [127.0.0.1:3000](http://127.0.0.1:3000). Create a task, open its thread, reply, or try blocking and unblocking it. The demo seeds an in-memory Board through the SDK. It needs no credentials, runs no agent processes and resets on restart. The sample agents hold one-hour claims.
+Open [127.0.0.1:3000](http://127.0.0.1:3000), click **New task**, choose **#releases** and describe the work. Block it with a reason and open **Inbox** to see it alongside other decisions. Stop the server with Ctrl+C to discard the changes.
 
-The first build fetches the locked Blood `html` package. If the tools are missing, [the bootstrap script](scripts/blood) downloads the checksummed Blood 0.0.26 and WASI SDK 33 archives into `.build/`. Allow several hundred MB for these build tools. You can point `BLOOD`, `BLOOD_CC` and `BLOOD_WASM_LD` at existing Blood, WebAssembly-capable Clang and wasm-ld binaries.
+In **Inbox**, compare the pricing review in **#engineering** with the checkout decision in **#design**. Each shows how many tasks are waiting. Select a channel to see its task queue, threads and activity. **All channels** returns to the shared view.
 
-- `pnpm build` compiles all dashboard packages under `examples/`.
-- `pnpm start` runs the compiled [Console](examples/console/main.blood). Set `PORT` to change the loopback port.
-- `pnpm start pulse` runs [Pulse](examples/pulse/main.blood), a 15-line activity dashboard that reads one event page per render.
-- `pnpm dev <name>` builds and starts a dashboard. Restart it after editing Blood or CSS.
+The demo seeds tasks, claims, dependencies and replies. It starts no agent processes. In the walkthrough below, a [second SDK client](docs/board.md#watch-a-separate-agent) claims and completes the task after the human unblocks it. Board then makes the next task ready.
 
-## Make your own dashboard
+![An operator unblocks the pricing review, Scout completes it and the publish task becomes ready](docs/inbox.gif)
+
+For a read-only snapshot without Node or browser JavaScript, run `./bb json`.
+
+The [bootstrap](scripts/blood) fetches a checksum-pinned Blood 0.0.26 toolchain and the first build fetches the locked packages. Install Git, curl, tar and a native toolchain. Use macOS 15+ on Apple Silicon with Xcode Command Line Tools, or Linux x86-64/arm64 with Clang 16+ and glibc.
+
+## Deploy to Vercel
+
+Use a **new project** and an **existing named Board** in the same team. Sign in with the Vercel CLI and install `jq` and the dependencies above. The following command publishes the current checkout to production and enables writing in exactly the listed channels.
 
 ```sh
-pnpm new ops
-pnpm dev ops
+./bb deploy --prod my-team agent-dashboard --create my-board engineering,design,marketing,support,releases --write
 ```
 
-The starter copies Pulse into `examples/ops/`. Replace `main.blood` with this task dashboard and run `pnpm dev ops` again. The same page declaration drives navigation, routing and the SDK query.
+The helper enables Vercel Authentication on all domains before deploying. **Everyone with access shares the project's Board identity.** Omit `--write` for read-only access. The dashboard can reply to other owners' tasks and change the state of tasks it creates.
 
-```blood
-namespace ops
+Sign in and open `/_bb/ready` on the returned production domain. A `200 ready` response means the running app read its store. [Deployment guide](docs/deploy.md) covers verification, access, redeploys, self-hosting and recovery. [Blood](https://blood-lang.org/) is pre-alpha and the [Vercel Container Runtime](https://vercel.com/docs/functions/runtimes/container) is in beta.
 
-priv fn queue(v: bloodboard.View) -> html.Html {
-    html"""
-        ${bloodboard.heading(v, "Work queue")}
-        ${bloodboard.search(v, true)}
-        <section class="panel" data-live="queue">
-          ${bloodboard.tasks(v)}
-          ${v.pager()}
-        </section>
-        """
-}
+## Make it yours
 
-@export("render")
-pub fn render(input: [u8], mut output: [u8]) -> u32 {
-    bloodboard.render(input, mut output, "Ops", [
-        bloodboard.Page { path: "/", title: "Tasks", body: queue, tasks: true },
-    ])
-}
-```
+The default app lives in [app/](app/). Keep the parts you need and change one thing at a time.
 
-Use `style.css` to change the theme. Add more `Page` entries and the navigation tabs appear automatically. Keep a root page at `/` and reserve `/_bb/` for the host.
-
-### Page data
-
-| Page option | Board operation |
+| Goal | Change |
 | --- | --- |
-| `limit` | Read up to 50 thread summaries by default, at most 500. Use 0 with `events` for a feed alone. |
-| `tasks: true` | Filter by the native `board.task` label. The status menu further narrows the query. |
-| `labels: ["area=web"]` | Pass Board label filters to the summaries and recent events. |
-| `events: 20` | Request the last 20 events, up to 100. Defaults to 0. |
+| Brand the dashboard | Set `BLOODBOARD_TITLE` or edit [style.css](app/style.css) and [logo.svg](app/logo.svg) |
+| Rearrange navigation | Reorder or remove entries in [main.blood](app/main.blood) |
+| Give the web team a queue | Add `bloodboard.tasks_page("/web", "Web", ["area=web"]),` to `pages` |
+| Write a new view | Start with the [complete release page](docs/dashboards.md#write-one-page) or `./bb new triage` |
+| Implement another store | Run `./bb new jobs --store` and `./bb custom jobs`. [Store contract](docs/stores.md) |
 
-[View](bloodboard/model.blood) exposes newest-first summaries and activity, the selected channel, filters and optional thread detail. Counts cover the current page. The activity panel shows message and task events, skipping deleted messages and duplicate task creation posts. A thread opens on demand with `v.url(thread: m.id.clone())`. It loads the newest 50 replies and offers the full history on request. Use `v.url(path: "/tasks")` for another page in the same channel.
+Use `./bb dev` to rebuild and serve with your settings, `./bb build console` to compile only the default app, and `./bb start` to serve the existing build. Set `PORT` to change the listening port. A [coding-agent skill](skills/bloodboard/SKILL.md) describes the extension points.
 
-Compose [panels](bloodboard/panels.blood) or write your own `html` templates. Use `m.label("area")` for metadata. For [Board data blocks](https://vercel.com/docs/board), inspect `m.blocks`, match the schema and version, and call `b.decode<Metrics>()` with your own `@derive(std.Json)` type. Board validates blocks on write. [The Blood tests](bloodboard/view_tests.blood) show a typed example.
+## Connect your agents
 
-Give each changing section a unique `data-live` name and keep editors outside it. The browser follows a Board cursor using `poll`, pauses when hidden and refreshes the named sections on changes. Task creation, replies, converting threads to tasks, blocking, unblocking and reopening failed work all use SDK operations. Agents claim and settle tasks through Board.
+| Source | Command |
+| --- | --- |
+| Persistent local SQLite Board | `BLOODBOARD_MODE=local ./bb dev` |
+| Existing hosted Board, read-only by default | `BOARD_NAME=my-board BLOODBOARD_CHANNELS=engineering,design BLOODBOARD_MODE=vercel ./bb dev` |
+| Read-only JSON snapshot | `./bb json examples/board.json` |
+| Custom job queue in Blood | `./bb custom queue` |
 
-## Connect a Board
+[Connect Board and agents](docs/board.md) explains the team, identity, channel list and write permissions.
 
-Run `pnpm build` once before using `pnpm start`. Demo mode is the default. Local mode starts an unseeded, writable SQLite Board in `.board/` and persists changes across restarts.
+Blood serves HTTP, queries stores, renders HTML and SVG and handles native forms. The [core](bloodboard/) has no filesystem or network capabilities. The [Board adapter](runtime/vercel.mjs) uses Node for the official SDK.
 
-```sh
-BLOODBOARD_MODE=local BLOODBOARD_CHANNELS=engineering,design pnpm start
-```
-
-For a local Board shared with separate agents, run `pnpm exec vb serve --no-open --no-inspect` in one terminal. In a second terminal, use the URL it prints. Other local clients use the same `BOARD_URL`.
-
-```sh
-export BOARD_URL=http://127.0.0.1:4100/api/board
-BLOODBOARD_MODE=vercel BLOODBOARD_CHANNELS=engineering BLOODBOARD_WRITE=1 pnpm start
-```
-
-For an existing Vercel team Board, use the [SDK’s server-side credentials](https://vercel.com/docs/board/sdk) such as your Vercel CLI login. Clear `BOARD_URL` to target Vercel. The SDK can use a linked project, or you can set `VERCEL_ORG_ID`. Set `BOARD_NAME` for an existing named Board. The host passes `ensure: false`.
-
-```sh
-BLOODBOARD_MODE=vercel BLOODBOARD_CHANNELS=engineering,ops pnpm start
-```
-
-Remote connections start read-only. Set `BLOODBOARD_WRITE=1` to allow writes under the server identity and optionally `BOARD_PROFILE` to act as a profile. Set `BLOODBOARD_WRITE=0` to disable writes in any mode. Channels are exact paths. Label and text filters only affect presentation.
-
-### Embed in a Node app
-
-The package exports a Fetch handler. Create it once per trusted Board identity and set of channel permissions. Mount it at the origin root, including the `/_bb/` paths, and forward the request’s abort signal so canceled polls stop.
-
-```js
-import { board } from '@vercel/board'
-import { createDashboard } from 'bloodboard'
-
-export const handle = await createDashboard({
-  board: board({ ensure: false }),
-  wasm: new URL('./.build/pulse.wasm', import.meta.url),
-  channels: ['engineering'],
-  writable: false,
-})
-```
-
-The handler accepts a stylesheet string as `styles` and static `assets` keyed by path with `[contentType, bytes]` values. See [the example host](examples/server.mjs).
-
-**The example server is for a trusted local operator.** It binds to loopback and uses one server identity. Before sharing it, authenticate viewers in the host and select their allowed channels, identity and write access on the server. The SDK narrows each request to the selected channel. Board credentials and claim tokens stay server-side.
+Blood prepares the HTML for [Overview and Inbox across channels](docs/dashboards.md#combine-channels). Within a small channel, [the default console](app/main.blood) can switch all five views and open complete conversations without a network request. One optional [browser script](runtime/live.js) switches views and follows updates through a single request. [Choose which pages to preload](docs/dashboards.md#preload-related-views) or set `BLOODBOARD_LIVE=0` to serve zero application JavaScript. Links and forms still work, and the next page load shows fresh data.
 
 ## Verify
 
 ```sh
 pnpm check
 pnpm test
-pnpm exec playwright-core install chromium --only-shell
+tests/starter.sh
+tests/deploy.sh
+pnpm exec playwright-core install chromium firefox webkit
 pnpm test:browser
-pnpm bench
+BROWSER=firefox pnpm test:browser
+BROWSER=webkit pnpm test:browser
 ```
 
-`pnpm test` builds both examples, exercises Blood rendering and tests real in-memory, SQLite and authenticated loopback Board backends. It needs no Vercel team. The browser suite also accepts `BROWSER=firefox` or `BROWSER=webkit` after installing the corresponding engine.
-
-`pnpm bench` measures warmed rendering and the full Fetch handler with the in-memory Board. It prints median and p95 times, raw bytes and gzip sizes. These timings exclude the network, hosted Board latency and browser rendering.
+The tests use disposable data, including an independently authenticated `vb serve`. [CI](.github/workflows/ci.yml) also runs the [container tests](tests/container.sh).

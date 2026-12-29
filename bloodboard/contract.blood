@@ -1,0 +1,24 @@
+namespace bloodboard
+
+/// Opt-in adapter checks. Use in tests, without a second read in the HTTP path.
+@derive(Copy, Show)
+pub enum Violation { TooManyRows, DuplicateId, WrongTask, WrongDetail, MissingCursor, StuckPage }
+
+pub fn verify(q: Query) -> Data needs { Store } fails { Error, Violation } {
+    let c = Store.capabilities()
+    if !q.valid(c) { fail Error.BadRequest }
+    let data = Store.read(q)?
+    if data.threads.len() > q.limit || data.events.len() > q.events { fail Violation.TooManyRows }
+    if c.live && (q.limit > 0 || q.events > 0) && data.cursor.is_empty() { fail Violation.MissingCursor }
+    if !data.older.is_empty() && q.before == data.older { fail Violation.StuckPage }
+    let seen = Set.new<str>()
+    for t in data.threads {
+        let m = t.message
+        if m.id.is_empty() || !seen.insert(m.id.clone()) { fail Violation.DuplicateId }
+        if !matches_task(q, m) { fail Violation.WrongTask }
+    }
+    if data.detail is .Some(d) {
+        if q.thread.is_empty() || q.thread != d.message.id { fail Violation.WrongDetail }
+    } else if !q.thread.is_empty() { fail Violation.WrongDetail }
+    data
+}

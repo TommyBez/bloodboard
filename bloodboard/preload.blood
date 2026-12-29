@@ -1,0 +1,105 @@
+namespace bloodboard
+
+priv const TEMPLATE_BUDGET: u64 = 65_536
+
+priv fn shareable_page(p: Page) -> bool { p.preload && p.labels.is_empty() }
+
+priv fn expand(pages: [Page], caps: Capabilities, mut source: Query) {
+    for p in pages {
+        if !shareable_page(p) || !p.available(caps) { continue }
+        if p.limit > 0 && source.limit == 0 && (caps.threads || p.tasks && caps.tasks) {
+            source.limit = p.limit
+            source.tasks = p.tasks && caps.tasks
+        }
+        if p.limit > 0 && !p.tasks && caps.threads { source.tasks = false }
+        if caps.events { source.events = std.num.max(source.events, p.events) }
+    }
+}
+
+priv fn covers(v: View, q: Query, p: Page) -> bool {
+    if !shareable_page(p) || p.path == v.path || !p.available(v.caps) {
+        return false
+    }
+    if v.channel.is_empty() { return p.across == q.limit }
+    if p.events > q.events { return false }
+    if p.limit == 0 { return true }
+    if q.limit == 0 || q.tasks && !p.tasks { return false }
+    // The same query can reuse its own pagination cursor. A different page
+    // size or filter needs a complete result that fits in the target page.
+    if p.tasks == q.tasks && p.limit == q.limit { return true }
+    v.older.is_empty() && v.threads.len() <= p.limit
+}
+
+priv fn select_rows(mut v: View, p: Page) {
+    if p.limit == 0 {
+        v.threads.clear()
+        v.older = ""
+    } else if p.tasks && v.caps.tasks {
+        v.threads.retain { t => t.message.task.is_some() }
+    }
+    if v.events.len() > p.events { v.events.truncate(p.events) }
+}
+
+// Blood reserves <template> in the interpolator and the element builder.
+// Only its delimiters are literal. Attribute values and content stay typed.
+priv fn add_template(mut out: html.Buffer, key: str, value: str, body: html.Html) {
+    if out.len() + body.as_str().len() > TEMPLATE_BUDGET { return }
+    let start = out.mark()
+    out.raw_trusted("<template")
+    let _ = out.attr(key, value)
+    out.raw_trusted(">")
+    out.html(body)
+    out.raw_trusted("</template>")
+    if out.len() > TEMPLATE_BUDGET { let _ = out.rollback(start) }
+}
+
+priv fn templates(v: View, app: App, q: Query) -> html.Html {
+    if !v.caps.live { return html.Html.empty() }
+    let parts = html.Buffer.new()
+    if v.threads.len() <= 100 {
+        for p in app.pages {
+            if !covers(v, q, p) { continue }
+            let other = v.clone()
+            other.path = p.path.clone()
+            other.title = p.title.clone()
+            other.detail = .None
+            other.compose = ""
+            select_rows(mut other, p)
+            let page = main_content(other, app, p)
+            add_template(mut parts, "data-page", p.path, page)
+        }
+    }
+    let modal = View { path: v.path.clone(), channel: v.channel.clone(), channels: v.channels.clone(), source: "",
+        caps: v.caps, now: v.now, query: v.query.clone(), before: v.before.clone(), state: v.state.clone() }
+    for form in [NEW_TASK, NEW_THREAD] {
+        if !v.caps.allows(form.action) { continue }
+        modal.compose = form_name(form.action)
+        add_dialog(mut parts, modal, with_query("", modal, compose: modal.compose.clone()))
+    }
+    if v.caps.detail && v.caps.full_summaries {
+        modal.compose = ""
+        thread_dialogs(mut parts, v, mut modal)
+    }
+    let content = parts.finish()
+    html"<div hidden data-live=\"views\">$content</div>"
+}
+
+priv fn add_dialog(mut parts: html.Buffer, modal: View, query: str) {
+    let dialog = overlay(modal)
+    if !dialog.is_empty() {
+        add_template(mut parts, "data-dialog", query, dialog)
+    }
+}
+
+priv fn thread_dialogs(mut parts: html.Buffer, v: View, mut modal: View) {
+    for i in 0..window_count(v) {
+        modal.focus = channel_at(v, i)
+        for t in threads_at(v, i) {
+            if parts.len() > TEMPLATE_BUDGET - 512 { return }
+            modal.detail = t.detail()
+            if modal.detail.is_some() {
+                add_dialog(mut parts, modal, with_query("", modal, thread: t.message.id.clone()))
+            }
+        }
+    }
+}

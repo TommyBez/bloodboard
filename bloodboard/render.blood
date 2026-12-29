@@ -1,43 +1,68 @@
 namespace bloodboard
 
-@derive(std.Json)
-priv struct Route {
-    path: str
-    limit: u64
-    tasks: bool
-    labels: Vec<str>
-    events: u64
+@derive(Copy, Eq)
+pub enum Delivery { Static, Live, Refresh }
+
+pub fn load(q: Query, mut v: View) needs { Store } fails { Error } {
+    v.caps = Store.capabilities()
+    read_into(q, mut v)?
 }
 
-// The host reads this once, before serving requests. No separate route table in JS.
-priv fn routes(pages: [Page]) -> str {
-    let entries: Vec<Route> = []
-    for p in pages {
-        entries.push(Route {
-            path: p.path.clone(), limit: p.limit, tasks: p.tasks,
-            labels: p.labels.clone(), events: p.events,
-        })
-    }
-    std.json.encode(entries)
+priv fn read_into(q: Query, mut v: View) needs { Store } fails { Error } {
+    if !q.valid(v.caps) { fail .BadRequest }
+    let data = Store.read(q)?
+    v.threads = move data.threads
+    v.events = move data.events
+    v.detail = move data.detail
+    v.caps.live = v.caps.live && !data.cursor.is_empty()
+    v.cursor = move data.cursor
+    v.older = move data.older
+    v.before = q.before.clone()
+    v.state = q.state.clone()
+    v.query = q.text.clone()
 }
 
-priv fn draw(input: [u8], name: str, pages: [Page]) -> str {
-    if input.is_empty() { return routes(pages) }
-    let v = std.json.decode_bytes<View>(input) ?? return ""
-    for p in pages {
-        if v.path == p.path {
-            return layout(v, name, pages, p.title, (p.body)(v)).into_str()
-        }
+pub fn App.render(app: App, active: Page, q: Query, move v: View, mode: Delivery) -> html.Html
+    needs { Store } fails { Error } {
+    v.caps = Store.capabilities()
+    let page = app.page(v.path, v.caps)?
+    let share = mode != .Static && v.caps.live && page.path == active.path && shareable_page(page) && q.labels.is_empty()
+        && q.text.is_empty() && q.state.is_empty() && q.before.is_empty()
+    if !share {
+        read_into(q, mut v)?
+        if mode == .Static { v.caps.live = false; v.cursor = "" }
+        return app.draw(move v)?
     }
-    ""
+    let source = q.clone()
+    // Direct links only read the selected page. Refreshes can also supply sibling tabs.
+    if mode == .Refresh || q.limit > 0 && q.events > 0 {
+        expand(app.pages, v.caps, mut source)
+    }
+    read_into(source, mut v)?
+    // Only Board knows the correct filtered page boundary. Never derive it
+    // from a partial list of mixed threads.
+    if !v.older.is_empty() && q.tasks && !source.tasks {
+        let exact = q.clone()
+        exact.events = 0
+        exact.thread = ""
+        let rows = Store.read(exact)?
+        v.threads = move rows.threads
+        v.older = move rows.older
+        source.tasks = true
+    }
+    app.draw(move v, .Some(source))?
 }
 
-/// A zero-length input requests the manifest. Otherwise render a complete HTML
-/// document. A short buffer returns the required length without a partial write.
-pub fn render(input: [u8], mut output: [u8], name: str, pages: [Page]) -> u32 {
-    let markup = draw(input, name, pages)
-    if markup.len() <= output.len() {
-        let _ = std.slice.copy_from<u8>(mut output, markup)
+pub fn App.draw(app: App, move v: View, source: Option<Query> = .None) -> html.Html fails { Error } {
+    let active = app.page(v.path, v.caps)?
+    for p in app.pages {
+        if visible(p, v) { v.paths.push(p.path.clone()) }
     }
-    markup.len().to_u32()
+    v.title = active.title.clone()
+    let extra = html.Html.empty()
+    if source is .Some(q) {
+        if shareable_page(active) { extra = templates(v, app, q) }
+        select_rows(mut v, active)
+    }
+    layout(v, app, active, extra)
 }

@@ -1,0 +1,28 @@
+namespace server
+
+test "public origins are canonical HTTPS origins and select exactly one host" {
+    validate_origin("")?
+    validate_origin("https://dashboard.example")?
+    validate_origin("https://work.example:8443")?
+    for invalid in ["*", "http://work.example", "https://api:token@work.example", "https://work.example/", "https://work.example/path", "https://work.example?x=1"] {
+        assert (try validate_origin(invalid)) is .Err(.BadRequest)
+    }
+    let cfg = Config { source: "Test", channels: ["work"], origin: "https://work.example" }
+    assert origin_for(cfg, "work.example")? == cfg.origin
+    assert (try origin_for(cfg, "127.0.0.1:3000")) is .Err(.Forbidden)
+    assert (try origin_for(cfg, "work.example.invalid")) is .Err(.Forbidden)
+    cfg.origin = ""
+    assert origin_for(cfg, "127.0.0.1:3000")? == "http://127.0.0.1:3000"
+    assert (try origin_for(cfg, "work.example")) is .Err(.Forbidden)
+}
+
+test "channel names can identify each window and cursor unambiguously" {
+    let cfg = Config { source: "Custom", channels: ["work", "work/mobile"] }
+    validate_config(cfg)?
+    cfg.channels = ["work", "work"]
+    assert (try validate_config(cfg)) is .Err(.BadRequest)
+    cfg.channels = ["work", ""]
+    assert (try validate_config(cfg)) is .Err(.BadRequest)
+    cfg.channels = []
+    assert (try validate_config(cfg)) is .Err(.BadRequest)
+}

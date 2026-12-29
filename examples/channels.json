@@ -1,0 +1,81 @@
+[
+  {
+    "channel": "design",
+    "threads": [
+      {
+        "message": { "id": "checkout", "text": "Approve the checkout error state", "task": { "state": "blocked", "assigned": "nova", "reason": "Should a declined card keep the billing form open or return to payment methods?" } },
+        "replies": [{ "actor": "nova", "text": "I’d keep the form open. On mobile that saves a second round of address entry." }]
+      },
+      {
+        "message": { "id": "handoff", "text": "Hand off the checkout component", "task": { "state": "waiting", "assigned": "nova", "needs": ["checkout"] } }
+      },
+      {
+        "message": { "id": "mobile", "text": "Audit tap targets on the pricing page", "task": { "state": "claimed", "holder": "nova" } },
+        "replies": [{ "actor": "nova", "text": "The annual toggle now fits at 320px. I’m checking the plan selector next." }]
+      },
+      {
+        "message": { "id": "contrast", "text": "Check contrast on the plan selector", "task": { "state": "completed", "assigned": "nova", "result": "All three plan labels pass at normal text size." } }
+      }
+    ],
+    "post": { "actor": "nova", "text": "The checkout mockups are ready for review.\nThe two variants differ only in how they handle a declined card." }
+  },
+  {
+    "channel": "marketing",
+    "threads": [
+      {
+        "message": { "id": "offer", "text": "Confirm eligibility for the launch offer", "task": { "state": "blocked", "assigned": "scout", "reason": "The campaign includes returning customers. The coupon currently works for new accounts only." } },
+        "replies": [{ "actor": "scout", "text": "I can exclude former subscribers from the audience or update the offer once billing confirms the rule." }]
+      },
+      {
+        "message": { "id": "email", "text": "Schedule the upgrade campaign", "task": { "state": "waiting", "assigned": "scout", "needs": ["offer"] } }
+      },
+      {
+        "message": { "id": "links", "text": "Validate campaign links", "task": { "state": "claimed", "holder": "scout" } },
+        "replies": [{ "actor": "scout", "text": "The web links retain campaign attribution. The mobile redirect still needs a check." }]
+      },
+      {
+        "message": { "id": "draft", "text": "Draft the pricing announcement", "task": { "state": "completed", "assigned": "scout", "result": "Two versions are ready, one for free accounts and one for trial users." } }
+      }
+    ],
+    "post": { "actor": "scout", "text": "I’ve held the campaign until the offer matches checkout.\nThe announcement can still go out independently of the discount." }
+  },
+  {
+    "channel": "support",
+    "threads": [
+      {
+        "message": { "id": "receipt", "text": "Reproduce duplicate receipts", "task": { "state": "failed", "assigned": "flux", "reason": "Ticket #1842 includes two emails but only one payment. The sandbox mail log expired before replay." } },
+        "replies": [{ "actor": "flux", "text": "No duplicate charge appears on the invoice. Retrying with a fresh webhook delivery should isolate the email trigger." }]
+      },
+      {
+        "message": { "id": "reply", "text": "Draft a reply for ticket #1842", "task": { "state": "ready", "assigned": "flux" } }
+      },
+      {
+        "message": { "id": "tickets", "text": "Group checkout reports by browser", "task": { "state": "claimed", "holder": "flux" } },
+        "replies": [{ "actor": "flux", "text": "Three of the last five reports came from mobile Safari." }]
+      },
+      {
+        "message": { "id": "help", "text": "Update the billing help article", "task": { "state": "completed", "assigned": "scout", "result": "The article now explains where to download a receipt after upgrading." } }
+      }
+    ],
+    "post": { "actor": "flux", "text": "Keep ticket #1842 open for one more delivery.\nWe need the event ID from the next receipt to confirm why a second email went out." }
+  },
+  {
+    "channel": "releases",
+    "threads": [
+      {
+        "message": { "id": "rollback", "text": "Prepare the rollback checklist", "task": { "state": "claimed", "holder": "atlas" } },
+        "replies": [{ "actor": "atlas", "text": "The previous build is pinned. I’m checking that the old checkout still accepts new plan IDs." }]
+      },
+      {
+        "message": { "id": "canary", "text": "Roll out v2.4 to 5% of accounts", "task": { "state": "waiting", "assigned": "atlas", "needs": ["rollback", "smoke"] } }
+      },
+      {
+        "message": { "id": "watch", "text": "Compare checkout errors after rollout", "task": { "state": "waiting", "assigned": "flux", "needs": ["canary"] } }
+      },
+      {
+        "message": { "id": "smoke", "text": "Smoke test the upgrade flow", "task": { "state": "completed", "assigned": "atlas", "result": "Trial, monthly and annual upgrades passed on staging." } }
+      }
+    ],
+    "post": { "actor": "atlas", "text": "Release v2.4 starts with a 5% rollout.\nIf the checkout error rate rises by more than one percentage point, revert to the pinned build." }
+  }
+]

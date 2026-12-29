@@ -1,0 +1,100 @@
+namespace vercel
+
+/// Each request is scoped to one exact channel. An empty body means GET, otherwise POST JSON.
+pub shareable service Api {
+    fn request(channel: str, path: str, body: str) -> str from {} fails { bloodboard.Error }
+}
+
+priv fn encode(text: str) -> str {
+    let encoded = ""
+    std.url.encode_component(mut encoded, text)
+    encoded
+}
+
+priv fn segment(id: str) -> str fails { bloodboard.Error } {
+    if id.is_empty() || id == "." || id == ".." { fail .BadRequest }
+    encode(id)
+}
+
+priv fn labels(mut url: str, filters: [str]) {
+    for filter in filters {
+        url.push("&label=${encode(filter)}")
+    }
+}
+
+priv fn threads(q: bloodboard.Query, channel: str, actor: str) -> bloodboard.Data needs { Api } fails { bloodboard.Error } {
+    let base = "/threads?channel=$channel&limit=${q.limit}"
+    let filters = ""
+    labels(mut filters, q.labels)
+    if q.tasks {
+        filters.push("&label=board.task")
+        if !q.state.is_empty() { filters.push("%3D${encode(q.state)}") }
+    }
+    let search = ""
+    if !q.text.is_empty() { search.push("&text=${encode(q.text)}") }
+    if !q.before.is_empty() { search.push("&before=${encode(q.before)}") }
+    let raw = try { Api.request(q.channel, "$base$filters$search", "")? } catch {
+        // Some hosted Boards cannot combine text and labels. Keep the same
+        // scoped search and cursor, even when no rows on this page match.
+        bloodboard.Error.Unsupported => {
+            if q.text.is_empty() || filters.is_empty() { fail .Unsupported }
+            let page = summaries(Api.request(q.channel, "$base$search", "")?, actor)?
+            page.threads.retain { t => q.matches_metadata(t.message) }
+            return page
+        },
+        _ => ?,
+    }
+    summaries(raw, actor)?
+}
+
+pub layer Board(actor: str): bloodboard.Store needs { Api } {
+    fn capabilities() -> bloodboard.Capabilities {
+        let writable = !actor.is_empty()
+        bloodboard.Capabilities {
+            tasks: true, threads: true, events: true, detail: true, full_summaries: true, dependencies: true,
+            live: true, posts: writable, controls: writable,
+        }
+    }
+
+    fn read(q: bloodboard.Query) -> bloodboard.Data fails { bloodboard.Error } {
+        let data = bloodboard.Data {}
+        let channel = encode(q.channel)
+        if q.limit > 0 { data = threads(q, channel, actor)? }
+        // Keep the first cursor so updates between these reads are replayed.
+        if q.events > 0 {
+            let path = "/events?channel=$channel&last=${q.events}"
+            labels(mut path, q.labels)
+            recent(Api.request(q.channel, path, "")?, mut data)?
+        }
+        if !q.thread.is_empty() {
+            for t in data.threads {
+                if t.message.id == q.thread && t.detail() is .Some(d) {
+                    data.detail = .Some(d.clone())
+                    return data
+                }
+            }
+            let path = "/messages/${segment(q.thread)?}"
+            if !q.full { path.push("?limit=${bloodboard.REPLY_LIMIT + 1}") }
+            data.detail = .Some(detail(Api.request(q.channel, path, "")?, q.full, actor)?)
+        }
+        data
+    }
+}
+
+@derive(std.Json)
+priv struct Delta {
+    events: Vec<Empty>
+    cursor: str
+}
+@derive(Copy, std.Json)
+priv struct Empty {}
+
+pub layer Live: bloodboard.Updates needs { Api } {
+    fn poll(channel: str, after: str) -> bloodboard.Change fails { bloodboard.Error } {
+        if after.is_empty() { fail .BadRequest }
+        let path = "/events?channel=${encode(channel)}&after=${encode(after)}&wait=5"
+        let raw = Api.request(channel, path, "")?
+        let delta = std.json.decode<Delta>(raw) ?? fail .Unavailable
+        bloodboard.Change { changed: !delta.events.is_empty(), cursor: delta.cursor.clone() }
+    }
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "vercel"
+    deps: [Dep { name: "bloodboard" }]
+}

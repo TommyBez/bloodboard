@@ -1,0 +1,116 @@
+namespace bloodboard
+
+priv layer Sample(c: Capabilities, data: Data): Store {
+    fn capabilities() -> Capabilities { c }
+    fn read(_q: Query) -> Data { data.clone() }
+}
+
+priv fn row(id: str, state: str, needs: [str] = []) -> Thread {
+    Thread { message: Message {
+        id: id.clone(), text: id.clone(), task: .Some(Task { state: state.clone(), needs: needs.to_vec() }),
+    } }
+}
+
+test "only advertise supported parts of the UI" {
+    let c = Capabilities { tasks: true }
+    let q = Query { channel: "dev/api", tasks: true }
+    let data = Data { threads: [row("offline", "ready")] }
+    let v = fixture()
+    provide { Sample(c, data), ReadOnly } {
+        load(q, mut v)?
+        let _ = verify(q)?
+        assert !tasks(v).as_str().contains("thread=")
+        assert !heading(v, "Test").as_str().contains("New task")
+        let cmd = Command { action: .Task, channel: "dev/api", id: "", text: "task" }
+        assert (try Writer.apply(cmd)) is .Err(.Unsupported)
+        assert (try Updates.poll("dev/api", "1")) is .Err(.Unsupported)
+        assert !Query { channel: "work", thread: "offline", tasks: true }.valid(c)
+        assert !Query { channel: "work", limit: 0, events: 1 }.valid(c)
+    }
+}
+
+test "verify rejects invalid data before an adapter is shipped" {
+    let c = Capabilities { tasks: true, detail: true }
+    let q = Query { channel: "work", tasks: true }
+    provide { Sample(c, Data { threads: [row("a", "waiting"), row("a", "waiting")] }) } {
+        assert try { let _ = verify(q)?; false } catch { Violation.DuplicateId => true, _ => ? }
+    }
+    provide { Sample(c, Data { threads: [row("a", "ready")] }) } {
+        q.state = "claimed"
+        assert try { let _ = verify(q)?; false } catch { Violation.WrongTask => true, _ => ? }
+        q.state = ""
+        q.thread = "x"
+        assert try { let _ = verify(q)?; false } catch { Violation.WrongDetail => true, _ => ? }
+    }
+}
+
+test "a filtered page may be empty but its next cursor must advance" {
+    let c = Capabilities { tasks: true }
+    let q = Query { channel: "work", tasks: true, text: "release", before: "a" }
+    provide { Sample(c, Data { older: "b" }) } {
+        let page = verify(q)?
+        assert page.threads.is_empty() && page.older == "b"
+        q.before = page.older.clone()
+        assert try { let _ = verify(q)?; false } catch { Violation.StuckPage => true, _ => ? }
+    }
+}
+
+test "impact follows transitive edges once, skips finished work and terminates on cycles" {
+    let v = fixture()
+    v.caps.dependencies = true
+    v.threads = [
+        row("failed", "failed"), row("root", "blocked"),
+        row("left", "waiting", ["root", "leaf"]), row("right", "waiting", ["root"]),
+        row("leaf", "waiting", ["left", "right", "missing"]), row("done", "completed", ["root"]),
+    ]
+    let list = attention(v).into_str()
+    assert list.contains("3 tasks waiting")
+    assert (list.find("thread=root") ?? 9000) < (list.find("thread=failed") ?? 0)
+    assert dependencies(v).as_str().contains("#missing · Outside this page")
+    v.caps.dependencies = false
+    assert dependencies(v).as_str().is_empty()
+    assert !attention(v).as_str().contains("3 tasks waiting")
+}
+
+test "direct renders resolve the bound store and only render registered pages" {
+    let app = App { name: "Test", pages: [tasks_page("/")] }
+    let data = Data { threads: [row("offline", "ready")] }
+    let q = Query { channel: "dev/api", tasks: true }
+    let v = View { path: "/", channel: "dev/api", channels: ["dev/api"], source: "Test", now: 0 }
+    provide { Sample(Capabilities { tasks: true }, data) } {
+        let page = app.render(app.pages[0], q, v.clone(), .Static)?
+        assert page.as_str().contains("offline")
+        v.path = "/missing"
+        assert (try app.render(app.pages[0], q, move v, .Static)) is .Err(.NotFound)
+    }
+}
+
+test "a live refresh plans sibling reads against the current store" {
+    let app = App { name: "Test", pages: [tasks_page("/").preloaded(), threads_page().preloaded()] }
+    let q = Query { channel: "work", tasks: true }
+    let v = View { path: "/", channel: "work", channels: ["work"], source: "Test", now: 0,
+        caps: Capabilities { tasks: true, threads: true, live: true } }
+    let data = Data { cursor: "new", threads: [row("running", "ready")] }
+    provide { Sample(Capabilities { tasks: true, live: true }, data) } {
+        let page = app.render(app.pages[0], q, move v, .Refresh)?
+        assert page.as_str().contains("running")
+        assert !page.as_str().contains("/threads")
+    }
+}
+
+priv fn sizes(v: View) -> html.Html {
+    html"<p>${v.threads.len()} threads and ${v.events.len()} events</p>"
+}
+
+test "an explicit snapshot is projected even for pages without preloading" {
+    let page = Page { path: "/", title: "Now", limit: 0, events: 1, body: sizes }
+    let app = App { name: "Test", pages: [page] }
+    let v = fixture()
+    v.path = "/"
+    v.caps.events = true
+    v.threads = [row("one", "ready")]
+    let event = Event { kind: "task.created", id: "one", text: "task", author: "author" }
+    v.events = [event.clone(), event]
+    let source = Query { channel: "dev/api", limit: 1, events: 2 }
+    assert app.draw(move v, .Some(source))?.as_str().contains("0 threads and 1 events")
+}

@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
 import { after, before, test } from 'node:test'
 import { chromium, firefox, webkit } from 'playwright-core'
-import { example } from '../examples/server.mjs'
-import { listen } from '../runtime/serve.mjs'
+import { start } from './harness.mjs'
 
 const engines = { chromium, firefox, webkit }
 let browser
 before(async () => { browser = await engines[process.env.BROWSER || 'chromium'].launch() })
 after(async () => browser?.close())
 
-async function open(t, options = {}, appOptions = {}) {
-  const app = await example(appOptions)
-  const server = listen(app.handle, 0)
-  await once(server, 'listening')
-  const baseURL = 'http://127.0.0.1:' + server.address().port
+async function open(t, options = {}, appOptions = {}, path = '/') {
+  const app = await start(appOptions)
+  const baseURL = app.url
   const page = await browser.newPage({ baseURL, reducedMotion: 'reduce', ...options })
   const errors = []
   const requests = []
@@ -24,21 +20,22 @@ async function open(t, options = {}, appOptions = {}) {
   page.on('request', r => requests.push(r.url()))
   t.after(async () => {
     await page.close()
-    server.closeAllConnections()
-    await new Promise(resolve => server.close(resolve))
     await app.close()
     assert.ok(requests.every(url => url.startsWith(baseURL + '/')), 'Unexpected request outside the demo')
     assert.deepEqual(errors, [])
   })
-  await page.goto('/')
-  return { page, api: app.api, requests }
+  await page.goto(path)
+  const navigations = []
+  page.on('request', r => { if (r.isNavigationRequest()) navigations.push(r.url()) })
+  return { page, api: app.api, requests, navigations }
 }
 
 test('responsive overview, channel switch, and live changes from a separate agent', async t => {
   const { page, api, requests } = await open(t)
   assert.equal(await page.locator('.agent').count(), 4)
-  assert.equal(await page.locator('.agent h2').first().textContent(), 'Atlas')
-  assert.ok(!requests.some(r => r.endsWith('.wasm')), 'WASM remains on the server')
+  assert.deepEqual((await page.locator('.agent h2').allTextContents()).sort(), ['Atlas', 'Flux', 'Nova', 'Scout'])
+  assert.equal(await page.locator('.directory li').count(), 5)
+  assert.ok(!requests.some(r => r.endsWith('.wasm')), 'No WebAssembly is needed')
   for (const width of [1440, 1024, 820, 390, 320]) {
     await page.setViewportSize({ width, height: 800 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
@@ -51,15 +48,190 @@ test('responsive overview, channel switch, and live changes from a separate agen
   assert.equal(await page.locator('.agent').count(), 1)
   await api.as('delta').tasks.create('design', 'External design request')
   await page.locator('.task-name', { hasText: 'External design request' }).waitFor()
-  assert.equal(await page.locator('#live').textContent(), 'Live')
+  assert.equal(await page.locator('header #live').count(), 0)
+  assert.doesNotMatch(await page.locator('header').innerText(), /\b(Live|Snapshot)\b/)
+})
+
+test('one live workspace keeps channel context through dialogs, history, updates and decisions', async t => {
+  const { page, api, navigations } = await open(t)
+  const tabs = page.locator('.pages')
+  const dialog = page.getByRole('dialog')
+  const decision = page.locator('.decision', { hasText: 'Approve the checkout error state' })
+  assert.equal(await page.title(), 'Overview · All channels · Bloodboard')
+  assert.deepEqual(await tabs.locator('a').allTextContents(), ['Overview', 'Inbox'])
+  await decision.click()
+  await dialog.getByRole('link', { name: '#design' }).waitFor()
+  await dialog.getByText(/keep the form open/).waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('in'), 'design')
+  const id = new URL(page.url()).searchParams.get('thread')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  await tabs.getByText('Inbox').click()
+  assert.equal(await page.title(), 'Inbox · All channels · Bloodboard')
+  await decision.click()
+  await page.goBack()
+  await dialog.waitFor({ state: 'detached' })
+  await page.goForward()
+  await dialog.getByRole('link', { name: '#design' }).waitFor()
+  const draft = dialog.getByRole('textbox', { name: 'Reply' })
+  await draft.fill('Leave the form open.')
+  await api.as('nova').reply(id, 'The mobile variant is attached.')
+  await dialog.getByText('The mobile variant is attached.').waitFor()
+  assert.equal(await draft.inputValue(), 'Leave the form open.')
+  assert.deepEqual(navigations, [])
+  await dialog.getByRole('button', { name: 'Reply' }).click()
+  await dialog.getByText('Leave the form open.', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: 'Unblock task' }).click()
+  await dialog.getByText('Ready', { exact: true }).waitFor()
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  assert.equal(new URL(page.url()).search, '')
+  assert.equal(new URL(page.url()).pathname, '/inbox')
+  assert.equal(await decision.count(), 0)
+  assert.equal((await api.thread(id)).message.task.state, 'ready')
+  const claim = await api.as('nova').tasks.claim(id)
+  await claim.complete('Keep the form open')
+  await page.locator('.edge > .node', { hasText: 'Hand off the checkout component' }).getByText('Ready').waitFor()
+  await tabs.getByText('Overview').click()
+  assert.equal(await decision.count(), 0)
+  await page.locator('.directory').getByText('support').click()
+  await tabs.getByText('Tasks').click()
+  await page.getByText('Reproduce duplicate receipts', { exact: true }).waitFor()
+  await page.locator('summary.channel').click()
+  await page.locator('.menu').getByText('All channels').click()
+  await page.locator('.directory').waitFor()
+  assert.equal(new URL(page.url()).pathname, '/')
+})
+
+test('the read-only workspace supports direct links, mobile layouts and drill-down without JS', async t => {
+  const { page, requests } = await open(t, { javaScriptEnabled: false }, { live: '0', writable: false })
+  await page.locator('.pages').getByText('Inbox').click()
+  for (const width of [1440, 960, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 760 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  }
+  await page.locator('.decision').getByText('Reproduce duplicate receipts').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('link', { name: '#support' }).waitFor()
+  await dialog.getByText(/No duplicate charge/).waitFor()
+  assert.equal(await page.locator('script, template, form[method=post]').count(), 0)
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  await page.locator('summary.channel').click()
+  await page.locator('.menu').getByText('marketing').click()
+  assert.equal(new URL(page.url()).search, '?channel=marketing')
+  assert.equal(await page.locator('.decision').count(), 1)
+  assert.equal(await page.locator('.pages a').count(), 5)
+  assert.ok(requests.every(url => !url.includes('live.js')))
+})
+
+test('Back to a single channel root reuses the loaded document', async t => {
+  const { page, navigations } = await open(t, {}, { channels: ['engineering'] })
+  await page.locator('.pages').getByText('Inbox').click()
+  await page.goBack()
+  await page.getByRole('heading', { name: 'Agent overview' }).waitFor()
+  assert.deepEqual(navigations, [])
+})
+
+test('one live document serves the console tabs, task details, and browser history', async t => {
+  const { page, api, navigations } = await open(t, {}, {}, '/?channel=engineering')
+  const updates = []
+  page.on('response', r => { if (r.request().resourceType() === 'fetch' && r.status() === 200) updates.push(r) })
+  const tabs = page.locator('.pages')
+  const dialog = page.getByRole('dialog')
+  const link = name => tabs.getByText(name, { exact: true })
+  for (const name of ['Tasks', 'Inbox', 'Activity', 'Threads', 'Overview']) {
+    await link(name).click()
+    assert.equal(await tabs.locator('[aria-current=page]').innerText(), name)
+    assert.equal((await page.title()).split(' · ')[0], name)
+    assert.equal(await page.locator('main h1').innerText(), name === 'Overview' ? 'Agent overview' : name)
+    assert.deepEqual(navigations, [], 'a tab switch must not wait for a document request')
+  }
+  await link('Tasks').click()
+  await page.locator('.tasks').getByText('Review pricing page copy').click()
+  await dialog.getByText(/Two versions of the pricing/).waitFor()
+  const id = new URL(page.url()).searchParams.get('thread')
+  assert.ok(id)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  await page.goBack()
+  await dialog.getByText(/Two versions of the pricing/).waitFor()
+  await page.goForward()
+  await dialog.waitFor({ state: 'detached' })
+  await link('Inbox').click()
+  await page.locator('.decision').first().getByText('Review pricing page copy').click()
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  assert.equal(new URL(page.url()).pathname, '/inbox')
+  assert.deepEqual(navigations, [])
+  await api.tasks.unblock(id)
+  await page.locator('.decision').getByText('Review pricing page copy').waitFor({ state: 'detached' })
+  await link('Tasks').click()
+  await page.locator('.tasks li', { hasText: 'Review pricing page copy' }).getByText('Ready').waitFor()
+  assert.deepEqual(navigations, [], 'a live update must refresh the inactive tabs too')
+  assert.equal(updates.length, 1, 'a pending request can update the newly selected tab')
+  assert.equal(updates[0].headers()['x-bloodboard-live'], '1')
+})
+
+test('one reply opens instantly as text, while incomplete history loads from Board', async t => {
+  const { page, api, navigations } = await open(t, {}, { mode: 'memory', channels: ['dev'] })
+  const title = 'Visible </template><script>alert(1)</script>'
+  const { id } = await api.post('dev', title)
+  await api.reply(id, 'The first reply')
+  await page.goto('/threads')
+  navigations.length = 0
+  const dialog = page.getByRole('dialog')
+  await page.getByText(title, { exact: true }).click()
+  await dialog.getByText('The first reply', { exact: true }).waitFor()
+  await dialog.getByText(title, { exact: true }).waitFor()
+  assert.equal(await dialog.locator('script').count(), 0)
+  assert.deepEqual(navigations, [])
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  await api.reply(id, 'The last reply')
+  await page.reload()
+  navigations.length = 0
+  await page.getByText(title, { exact: true }).click()
+  await dialog.getByText('The first reply').waitFor()
+  await dialog.getByText('The last reply').waitFor()
+  assert.equal(navigations.length, 1)
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  assert.equal(new URL(page.url()).pathname, '/threads')
+  assert.equal(await dialog.count(), 0)
+})
+
+test('a partial mix of conversations and tasks keeps the task cursor and reloads other windows', async t => {
+  const { page, api, navigations } = await open(t, {}, { mode: 'memory', channels: ['dev'] })
+  const { task } = await api.tasks.create('dev', 'Work item 0')
+  await api.tasks.block(task.id, 'Needs a review')
+  await api.tasks.createMany('dev', Array.from({ length: 50 }, (_, i) => ({ text: 'Work item ' + (i + 1) })))
+  for (let i = 0; i < 51; i++) await api.post('dev', 'Discussion ' + i)
+  const response = await page.reload()
+  const fragments = (await response.text()).match(/<template\b[\s\S]*?<\/template>/gi) ?? []
+  assert.ok(Buffer.byteLength(fragments.join('')) <= 65536)
+  navigations.length = 0
+  await page.getByText('Work item 50', { exact: true }).waitFor()
+  const tabs = page.getByRole('navigation', { name: 'Dashboard' })
+  await tabs.getByText('Tasks').click()
+  assert.equal(await page.getByRole('main').getByText(/^Work item \d+$/).count(), 50)
+  assert.equal(await page.getByRole('main').getByText(/^Discussion \d+$/).count(), 0)
+  assert.deepEqual(navigations, [])
+  await page.getByRole('link', { name: 'Older' }).click()
+  assert.deepEqual(await page.getByRole('main').getByText(/^Work item \d+$/).allTextContents(), ['Work item 0'])
+  await page.goto('/')
+  navigations.length = 0
+  await tabs.getByText('Inbox').click()
+  await page.getByText('Work item 0', { exact: true }).waitFor()
+  assert.equal(navigations.length, 1)
+  await page.goto('/')
+  navigations.length = 0
+  await tabs.getByText('Threads').click()
+  await page.getByText('Discussion 50', { exact: true }).waitFor()
+  assert.equal(navigations.length, 1)
 })
 
 test('filter and search via the SDK, unblock a task, and keep a draft across updates', async t => {
-  const { page, api } = await open(t)
+  const { page, api } = await open(t, {}, {}, '/?channel=engineering')
   await page.locator('.pages').getByText('Tasks').click()
   const status = page.getByRole('combobox', { name: 'Task status' })
-  assert.equal(await status.locator('option').count(), 8)
-  await status.selectOption('blocked')
+  assert.equal(await status.getByRole('option', { name: 'In progress' }).getAttribute('value'), 'claimed')
+  await status.selectOption({ label: 'Blocked' })
   await page.getByRole('searchbox').fill('pricing')
   await page.getByRole('button', { name: 'Search' }).click()
   await page.waitForURL(/state=blocked/)
@@ -94,8 +266,37 @@ test('filter and search via the SDK, unblock a task, and keep a draft across upd
   await page.getByText('Review pricing page copy').waitFor()
 })
 
+async function workspaceTask(t, javaScriptEnabled) {
+  const { page, api, navigations } = await open(t, { viewport: { width: 375, height: 760 }, javaScriptEnabled },
+    { live: javaScriptEnabled ? '1' : '0' })
+  const main = page.locator('main')
+  await page.locator('.pages').getByText('Inbox').click()
+  await main.getByRole('link', { name: 'New task' }).click()
+  const dialog = page.getByRole('dialog')
+  const channel = dialog.getByLabel('Channel', { exact: true })
+  assert.equal(await channel.inputValue(), '')
+  if (javaScriptEnabled) assert.deepEqual(navigations, [])
+  else assert.equal(await page.locator('script').count(), 0)
+  assert.equal(await channel.getByRole('option', { name: '#support' }).getAttribute('value'), 'support')
+  await channel.selectOption('support')
+  await dialog.locator('textarea').fill('Review the refund policy')
+  await dialog.getByRole('button', { name: 'Create task' }).click()
+  await dialog.getByText('Review the refund policy').waitFor()
+  const url = new URL(page.url())
+  assert.equal(url.pathname, '/inbox')
+  assert.equal(url.searchParams.get('in'), 'support')
+  assert.equal((await api.thread(url.searchParams.get('thread'))).message.channel, 'support')
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  await page.waitForURL('**/inbox')
+  await main.getByRole('link', { name: 'New task' }).click()
+  assert.equal(await channel.inputValue(), '')
+}
+
+test('create a task from All channels without reloading the workspace to open the form', t => workspaceTask(t, true))
+test('create a task and return to the workspace with no client script', t => workspaceTask(t, false))
+
 test('create and block a task on mobile, then see an external completion', async t => {
-  const { page, api } = await open(t, { viewport: { width: 375, height: 760 } })
+  const { page, api } = await open(t, { viewport: { width: 375, height: 760 } }, {}, '/?channel=engineering')
   await page.getByText('New task').click()
   const dialog = page.getByRole('dialog')
   await dialog.locator('textarea').fill('Run mobile checks <once> 🧪')
@@ -115,7 +316,7 @@ test('create and block a task on mobile, then see an external completion', async
 })
 
 test('new thread and task conversion still work without client JavaScript', async t => {
-  const { page, api } = await open(t, { javaScriptEnabled: false })
+  const { page, api } = await open(t, { javaScriptEnabled: false }, {}, '/?channel=engineering')
   await page.locator('.pages').getByText('Threads').click()
   await page.getByText('New thread').click()
   const dialog = page.getByRole('dialog')
@@ -135,4 +336,90 @@ test('read-only Pulse renders a live feed and opens a native thread', async t =>
   await dialog.getByText('Patch is ready').waitFor()
   assert.equal(await dialog.locator('form').count(), 0)
   assert.equal(await page.locator('.button.primary').count(), 0)
+})
+
+test('a read-only snapshot browses replies with JavaScript disabled', async t => {
+  const { page, requests } = await open(t, { javaScriptEnabled: false, viewport: { width: 360, height: 800 } }, { mode: 'json' })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
+  assert.equal(await page.locator('script,form[method="post"]').count(), 0)
+  assert.ok(await page.locator('.brand img').evaluate(img => img.naturalWidth > 0))
+  await page.locator('.tasks').getByText('Review pricing page copy').click()
+  await page.getByRole('dialog').getByText(/Two versions of the pricing/).waitFor()
+  assert.ok(requests.every(r => !r.includes('.js')))
+})
+
+test('inbox shows transitive impact and Board alone releases dependent tasks', async t => {
+  const { page, api } = await open(t, {}, {}, '/?channel=engineering')
+  await page.locator('.pages').getByText('Inbox').click()
+  const first = page.locator('.decision').first()
+  await first.getByText('2 tasks waiting').waitFor()
+  await first.getByText('Review pricing page copy').click()
+  const id = new URL(page.url()).searchParams.get('thread')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Unblock task' }).click()
+  await dialog.getByText('Ready', { exact: true }).waitFor()
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  const publish = page.locator('.edge > .node', { hasText: 'Publish pricing page' })
+  await publish.getByText('Waiting').waitFor()
+  const claim = await api.as('scout').tasks.claim(id)
+  await claim.complete('Approved')
+  await publish.getByText('Ready').waitFor()
+  await first.getByText('Check dark mode contrast').click()
+  await dialog.getByRole('button', { name: 'Reopen task' }).click()
+  await dialog.getByText('Ready', { exact: true }).waitFor()
+  await dialog.getByRole('link', { name: 'Close' }).click()
+  await page.getByText('No blocked or failed tasks on this page.').waitFor()
+})
+
+test('a workspace continuation opens only the truncated channel at its own cursor', async t => {
+  const { page, api } = await open(t, {}, { mode: 'memory', channels: ['a', 'b'] })
+  for (let i = 0; i < 2; i++) {
+    await api.tasks.createMany('b', Array.from({ length: 51 }, (_, j) => ({ text: 'Batch ' + (51 * i + j) })))
+  }
+  await page.goto('/inbox')
+  const note = page.getByText(/Browse older tasks in/)
+  assert.deepEqual(await note.getByRole('link').allTextContents(), ['#b'])
+  await note.getByRole('link').click()
+  const { pathname, searchParams } = new URL(page.url())
+  assert.equal(pathname, '/inbox')
+  assert.equal(searchParams.get('channel'), 'b')
+  assert.ok(searchParams.get('before'))
+  await page.getByRole('link', { name: 'Latest' }).waitFor()
+})
+
+test('equal IDs in different channels keep their own dialogs and dependency counts', async t => {
+  const task = (id, text, state, needs = []) => ({
+    message: { id, text, createdAt: '2026-01-01T10:00:00Z', by: { actor: 'agent' }, task: { state, needs } },
+    replies: 0,
+  })
+  const api = { as: (_, { can }) => ({ request: async (path, { signal }) => {
+    if (path.startsWith('/events?')) return new Promise(resolve => signal.addEventListener('abort', resolve))
+    return Response.json({
+      cursor: 'head',
+      threads: can['design/mobile']
+        ? [task('a&b', 'Approve drawings', 'blocked'), task('one', 'Export assets', 'waiting', ['a&b'])]
+        : [task('a&b', 'Review release', 'blocked'), task('one', 'Publish notes', 'waiting', ['another'])],
+    })
+  } }) }
+  const { page, navigations } = await open(t, {}, { mode: 'memory', api, writable: false, channels: ['releases', 'design/mobile'] }, '/inbox')
+  const decisions = page.locator('.decisions a')
+  assert.equal(await decisions.count(), 2)
+  assert.match(await decisions.first().innerText(), /Approve drawings/)
+  assert.equal(await decisions.getByText('1 task waiting').count(), 1)
+  const dialog = page.getByRole('dialog')
+  for (const [channel, title] of [['design/mobile', 'Approve drawings'], ['releases', 'Review release']]) {
+    await decisions.getByText(title).click()
+    await dialog.getByText(title, { exact: true }).waitFor()
+    await dialog.getByRole('link', { name: '#' + channel }).waitFor()
+    const { searchParams } = new URL(page.url())
+    assert.equal(searchParams.get('in'), channel)
+    assert.equal(searchParams.get('thread'), 'a&b')
+    await dialog.getByRole('link', { name: 'Close' }).click()
+  }
+  assert.deepEqual(navigations, [])
+  await decisions.getByText('Approve drawings').click()
+  await dialog.getByRole('link', { name: '#design/mobile' }).click()
+  assert.equal(new URL(page.url()).searchParams.get('channel'), 'design/mobile')
+  await page.getByText('Export assets', { exact: true }).waitFor()
+  assert.equal(await dialog.count(), 0)
 })

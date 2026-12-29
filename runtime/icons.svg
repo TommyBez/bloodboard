@@ -1,9 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <symbol id="brand" viewBox="0 0 28 30">
-    <path d="M13 1Q14 0 15 1L25 14A12.6 12.6 0 1 1 3 14Z" fill="#ed4939"/>
-    <path d="M5 18h5l2-5 3 10 2.4-6H23" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-  </symbol>
-  <use href="#brand"/>
+  <symbol id="inbox" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Zm0 0h5l2 3h4l2-3h5"/></symbol>
   <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21v-1a7.5 6 0 0 1 15 0v1"/></symbol>
   <symbol id="vercel" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 2 24 22H0Z"/></symbol>
   <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>

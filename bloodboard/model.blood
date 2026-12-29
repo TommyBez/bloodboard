@@ -1,18 +1,5 @@
 namespace bloodboard
 
-/// One page of thread summaries, optionally filtered by Board labels. Use
-/// limit 0 with events > 0 for an event feed without a summary request.
-pub struct Page {
-    path: str
-    title: str
-    icon: str = "grid"
-    body: fn(View) -> html.Html
-    limit: u64 = 50
-    tasks: bool = false
-    labels: Vec<str> = []
-    events: u64 = 0
-}
-
 @derive(std.Json)
 pub struct Label {
     key: str
@@ -34,37 +21,52 @@ pub fn Block.decode<T: std.Json>(b: Block) -> T fails { std.json.Bad } {
 @derive(std.Json)
 pub struct Message {
     id: str
-    actor: str
-    author: str
+    actor: str = ""
+    author: str = ""
     text: str
-    at: u64
-    labels: Vec<Label>
+    at: u64 = 0
+    labels: Vec<Label> = []
     blocks: Vec<Block> = []
-    task: Option<Task>
+    task: Option<Task> = .None
 }
 
 @derive(std.Json)
 pub struct Task {
     state: str
-    holder: str
-    assigned: str
-    result: str
-    reason: str
-    needs: Vec<str>
+    editable: bool = true
+    holder: str = ""
+    assigned: str = ""
+    result: str = ""
+    reason: str = ""
+    needs: Vec<str> = []
 }
 
 @derive(std.Json)
 pub struct Thread {
     message: Message
-    replies: u64
-    last: Option<Message>
+    replies: u64 = 0
+    last: Option<Message> = .None
 }
 
 @derive(std.Json)
 pub struct Detail {
     message: Message
-    replies: Vec<Message>
-    older: bool
+    replies: Vec<Message> = []
+    older: bool = false
+}
+
+pub const REPLY_LIMIT: u64 = 50
+
+pub fn reply_start(count: u64, full: bool) -> u64 {
+    if !full && count > REPLY_LIMIT { count - REPLY_LIMIT } else { 0 }
+}
+
+pub fn Thread.detail(t: Thread) -> Option<Detail> {
+    if t.replies == 0 { return .Some(Detail { message: t.message.clone() }) }
+    if t.replies == 1 && t.last is .Some(reply) {
+        return .Some(Detail { message: t.message.clone(), replies: [reply.clone()] })
+    }
+    .None
 }
 
 @derive(std.Json)
@@ -72,29 +74,45 @@ pub struct Event {
     kind: str
     id: str
     author: str
-    actor: str
+    actor: str = ""
     text: str
-    at: u64
+    at: u64 = 0
+}
+
+/// One independently authorized task window. IDs are local to this channel.
+pub struct Channel {
+    name: str
+    threads: Vec<Thread>
+    older: str = ""
 }
 
 /// A request-scoped snapshot. Cursor strings are opaque to the renderer.
-@derive(std.Json)
 pub struct View {
     path: str
+    title: str = ""
+    paths: Vec<str> = []
     channel: str
     channels: Vec<str>
+    groups: Vec<Channel> = []
+    focus: str = ""
     source: str
-    writable: bool
+    source_icon: str = ""
+    assets: Map<str, str> = Map.new<str, str>()
+    caps: Capabilities = Capabilities {}
     now: u64
-    cursor: str
-    before: str
-    older: str
-    query: str
-    state: str
-    compose: str
-    threads: Vec<Thread>
-    events: Vec<Event>
-    detail: Option<Detail>
+    cursor: str = ""
+    before: str = ""
+    older: str = ""
+    query: str = ""
+    state: str = ""
+    compose: str = ""
+    threads: Vec<Thread> = []
+    events: Vec<Event> = []
+    detail: Option<Detail> = .None
+}
+
+pub fn View.asset(v: View, path: str) -> str {
+    v.assets.lookup_str(path) ?? path.clone()
 }
 
 pub fn Message.title(m: Message) -> str {
@@ -105,6 +123,18 @@ pub fn Message.title(m: Message) -> str {
 pub fn Message.label(m: Message, key: str) -> str {
     for label in m.labels {
         if label.key == key { return label.value.clone() }
+    }
+    ""
+}
+
+priv const TASK_STATES: [(str, str); 7] = [
+    ("ready", "Ready"), ("claimed", "In progress"), ("blocked", "Blocked"), ("waiting", "Waiting"),
+    ("completed", "Completed"), ("failed", "Failed"), ("canceled", "Canceled"),
+]
+
+priv fn state_name(state: str) -> str {
+    for (value, label) in TASK_STATES {
+        if state == value { return label.clone() }
     }
     ""
 }
@@ -127,11 +157,21 @@ pub fn Thread.updated(t: Thread) -> u64 {
     t.message.at
 }
 
+priv fn window_count(v: View) -> u64 { std.num.max(1u64, v.groups.len()) }
+
+priv fn threads_at(v: View, i: u64) -> [Thread] from { v } {
+    if v.groups.is_empty() { v.threads } else { v.groups[i].threads }
+}
+
+priv fn channel_at(v: View, i: u64) -> str {
+    if v.groups.is_empty() { "" } else { v.groups[i].name.clone() }
+}
+
 pub fn View.count(v: View, state: str = "") -> u64 {
     let n: u64 = 0
-    for thread in v.threads {
-        if thread.message.task is .Some(t) && (state.is_empty() || t.state == state) {
-            n += 1
+    for i in 0..window_count(v) {
+        for thread in threads_at(v, i) {
+            if thread.message.task is .Some(t) && (state.is_empty() || t.state == state) { n += 1 }
         }
     }
     n

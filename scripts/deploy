@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# A production deployment from this checkout. Only --create provisions resources.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+usage() {
+  cat <<'HELP'
+  ./bb deploy --prod TEAM PROJECT --create BOARD CHANNEL[,CHANNEL...] [--write]
+  ./bb deploy --check TEAM PROJECT
+  ./bb deploy --prod TEAM PROJECT
+
+--create deploys a new protected project with read access to existing channels.
+--write also grants post and label to its shared production identity.
+--check inspects the project and source files without uploading or deploying.
+Use a team slug. Requires vercel, jq and (for --create) pnpm install.
+HELP
+}
+
+stop_deploy() { echo "Bloodboard: $*" >&2; exit 1; }
+case ${1:-} in
+  -h|--help) usage; exit ;;
+  --prod|--check) ;;
+  *) usage >&2; exit 2 ;;
+esac
+[[ $# == 3 || ( $1 == --prod && ${4:-} == --create && ( $# == 6 || ( $# == 7 && $7 == --write ) ) ) ]] || { usage >&2; exit 2; }
+team=$2 project=$3
+for arg in "$team" "$project"; do
+  [[ $arg =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || stop_deploy "Invalid team or project."
+done
+command -v vercel >/dev/null || stop_deploy "Install the Vercel CLI and run vercel login."
+command -v jq >/dev/null || stop_deploy "Install jq to check the project configuration."
+unset VERCEL_ORG_ID VERCEL_PROJECT_ID
+vc=(vercel api --scope "$team")
+
+if [[ $# -ge 6 ]]; then
+  board=$5 paths=$6
+  write=0 rights=read
+  if [[ ${7:-} == --write ]]; then write=1 rights=read,post,label; fi
+  [[ -z ${BOARD_URL:-} ]] || stop_deploy "Unset BOARD_URL to use a hosted Board."
+  [[ $board =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ && -n $paths && $paths != *, && $paths != *$'\n'* ]] ||
+    stop_deploy "Provide a named Board and comma-separated channel paths."
+  IFS=, read -r -a channels <<< "$paths"
+  grants=(--can '*=none')
+  seen=,
+  for channel in "${channels[@]}"; do
+    [[ $channel =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*(/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)*$ && $seen != *",$channel,"* ]] ||
+      stop_deploy "Channel paths must be exact and unique."
+    seen+="$channel,"
+    grants+=(--can "$channel=$rights")
+  done
+  [[ -x node_modules/.bin/vb ]] || stop_deploy "Run pnpm install --frozen-lockfile first."
+  vb=(node_modules/.bin/vb --scope "$team" --name "$board")
+  for channel in "${channels[@]}"; do
+    "${vb[@]}" channels list "$channel" --json | jq -e --arg c "$channel" 'any(.channels[]; .path == $c)' >/dev/null ||
+      stop_deploy "Cannot read #$channel on $team/$board. Check the names and your Board access."
+  done
+
+  # The first deployment can be production. Put the access policy on the project
+  # before linking data or uploading a single source file.
+  id=$(jq -cn --arg name "$project" --arg board "$board" --arg channels "$paths" --arg write "$write" '{
+    name: $name, framework: "container", publicSource: false, skipGitConnectDuringLink: true,
+    ssoProtection: {deploymentType:"all"}, oidcTokenConfig: {enabled:true,issuerMode:"team"},
+    environmentVariables: ({PORT:"8080",BLOODBOARD_MODE:"vercel",BLOODBOARD_ACCESS:"vercel",
+      BLOODBOARD_CHANNELS:$channels,BOARD_NAME:$board,BLOODBOARD_WRITE:$write} |
+      to_entries | map(. + {type:"plain",target:["production"]}))
+  }' | "${vc[@]}" /v10/projects -X POST --input - | jq -er '.id | select(startswith("prj_"))')
+  echo "Created $team/$project ($id)."
+  "${vb[@]}" grants create --project "$id" --environment production "${grants[@]}" --json >/dev/null
+  for channel in "${channels[@]}"; do
+    "${vb[@]}" grants explain "$channel" --project "$id" --environment production --json |
+      jq -e --arg c "$channel" --arg rights "$rights" '.explanation |
+        (.can | sort) == ($rights | split(",") | sort) and .pattern == $c and .level == "principal"' >/dev/null ||
+      stop_deploy "Check the project's Board grant for #$channel before deploying."
+  done
+  project=$id
+fi
+
+# Never change an existing project's settings or weaken deployment protection.
+id=$("${vc[@]}" "/v9/projects/$project" | jq -er '
+  if .ssoProtection.deploymentType != "all" then error("Enable Vercel Authentication for All Deployments.")
+  elif .framework != "container" then error("Choose the Container preset.")
+  elif .oidcTokenConfig.enabled != true or .autoExposeSystemEnvs != true then error("Enable OIDC and system environment variables.")
+  else
+    [.env[] | select(.target | index("production")) | .key] as $keys |
+    (["PORT","BLOODBOARD_ACCESS","BLOODBOARD_MODE","BOARD_NAME","BLOODBOARD_CHANNELS","BLOODBOARD_WRITE"] - $keys) as $missing |
+    if $missing != [] then error("Missing production settings: \($missing | join(", "))")
+    else .id | select(startswith("prj_")) end
+  end')
+deploy=(vercel deploy --scope "$team" --project "$id" --prod)
+"${deploy[@]}" --dry --json | jq -er '
+  [.files[].path] as $paths |
+  if .framework.slug != "container" or (["Dockerfile","vercel.json","app/main.blood","scripts/start-container","stores/json/package.blood","stores/vercel/package.blood"] - $paths) != []
+    then error("Missing container sources. Check .vercelignore.")
+  elif any($paths[]; test("(^|/)(\\.env[^/]*|\\.git|\\.board|\\.build|\\.vercel|node_modules)(/|$)"))
+    then error("Unexpected private files in the upload.")
+  else "Checked \(.fileCount) files for the protected container." end'
+[[ $1 == --prod ]] || exit 0
+exec "${deploy[@]}" --yes
