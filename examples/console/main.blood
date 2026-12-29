@@ -1,0 +1,71 @@
+namespace console
+
+priv fn overview(v: bloodboard.View) -> html.Html {
+    let queue = bloodboard.panel("Task queue", bloodboard.tasks(v, 7), v.url(path: "/tasks"))
+    let feed = bloodboard.panel("Recent activity", bloodboard.activity(v, 6), v.url(path: "/activity"))
+    html"""
+        ${bloodboard.heading(v, "Agent overview")}
+        <div data-live="overview">
+          ${agents(v)}
+          <div class="split">$queue$feed</div>
+        </div>
+        """
+}
+
+priv fn agents(v: bloodboard.View) -> html.Html {
+    let cards: Vec<html.Html> = []
+    let seen: Vec<str> = []
+    for thread in v.threads {
+        let task = thread.message
+        let agent = task.assignee()
+        if agent.is_empty() || seen.contains(agent) { continue }
+        let state = task.state()
+        if state != "claimed" && state != "blocked" && state != "ready" { continue }
+        let n = bloodboard.portrait(agent)
+        cards.push(html"""
+            <a class="agent tone-$n" href="${v.url(thread: task.id.clone())}">
+              <div class="scene">${bloodboard.icon("bot-$n")}</div>
+              <div class="caption"><div><h2>${bloodboard.actor_name(agent)}</h2>${bloodboard.status(state)}</div>
+                <p>${task.title()}</p>
+              </div>
+            </a>
+            """)
+        seen.push(agent)
+        if cards.len() == 4 { break }
+    }
+    if cards.is_empty() { return html.Html.empty() }
+    html"<section class=\"agents\" aria-label=\"Agents with work\">$cards</section>"
+}
+
+priv fn tasks(v: bloodboard.View) -> html.Html {
+    html"""
+        ${bloodboard.heading(v, "Tasks")}
+        ${bloodboard.search(v, true)}
+        <section class="panel" data-live="tasks">${bloodboard.tasks(v)}${v.pager()}</section>
+        """
+}
+
+priv fn threads(v: bloodboard.View) -> html.Html {
+    html"""
+        ${bloodboard.heading(v, "Threads", true)}
+        ${bloodboard.search(v)}
+        <section class="panel" data-live="threads">${bloodboard.threads(v)}${v.pager()}</section>
+        """
+}
+
+priv fn activity(v: bloodboard.View) -> html.Html {
+    html"""
+        ${bloodboard.heading(v, "Activity")}
+        <section class="panel" data-live="feed">${bloodboard.activity(v, 100)}</section>
+        """
+}
+
+@export("render")
+pub fn render(input: [u8], mut output: [u8]) -> u32 {
+    bloodboard.render(input, mut output, "Bloodboard", [
+        bloodboard.Page { path: "/", title: "Overview", body: overview, tasks: true, events: 24 },
+        bloodboard.Page { path: "/tasks", title: "Tasks", icon: "tasks", body: tasks, tasks: true },
+        bloodboard.Page { path: "/threads", title: "Threads", icon: "chat", body: threads },
+        bloodboard.Page { path: "/activity", title: "Activity", icon: "pulse", body: activity, limit: 0, events: 100 },
+    ])
+}

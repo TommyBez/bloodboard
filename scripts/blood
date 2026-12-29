@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Install only missing tools, in this checkout. Digests come from the upstream releases.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=0.0.26
+export BLOOD_TOOLCHAIN=local
+mkdir -p .build
+case "$(uname -sm)" in
+  'Darwin arm64')
+    host=macos-arm64; sdk=arm64-macos
+    compiler_sha=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+    sdk_sha=85c997a2665ead91673b5bb88b7d0df3fc8900df3bfa244f720d478187bbdc78 ;;
+  'Linux x86_64')
+    host=linux-x86_64; sdk=x86_64-linux
+    compiler_sha=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+    sdk_sha=0ba8b5bfaeb2adf3f29bab5841d76cf5318ab8e1642ea195f88baba1abd47bce ;;
+  'Linux aarch64')
+    host=linux-arm64; sdk=arm64-linux
+    compiler_sha=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+    sdk_sha=4f98ee738c7abb45c81a94d1461fc53cc569d1cd01498951c8184d841a027844 ;;
+  *) echo "Use Apple Silicon or Linux (x64 or arm64)." >&2; exit 1 ;;
+esac
+
+install_archive() {
+  local url=$1 digest=$2 dest=$3 strip=$4 tmp
+  tmp=$(mktemp -d .build/tool.XXXXXX)
+  echo "Downloading ${url##*/}..." >&2
+  curl -q --proto '=https' -fLsS --retry 3 "$url" -o "$tmp/source.tar.gz"
+  if command -v sha256sum >/dev/null; then
+    echo "$digest  $tmp/source.tar.gz" | sha256sum -c - >&2
+  else
+    echo "$digest  $tmp/source.tar.gz" | shasum -c -a 256 >&2
+  fi
+  mkdir "$tmp/tool"
+  tar -xzf "$tmp/source.tar.gz" --strip-components="$strip" -C "$tmp/tool"
+  mv "$tmp/tool" "$dest"
+  unlink "$tmp/source.tar.gz"
+  rmdir "$tmp"
+}
+
+compiler=${BLOOD:-"$PWD/.build/blood-$version/blood"}
+if [[ ! -x "$compiler" && -z ${BLOOD:-} ]]; then
+  if command -v blood >/dev/null && [[ $(blood --version) == "blood $version "* ]]; then
+    compiler=$(command -v blood)
+  else
+    install_archive "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$host.tar.gz" "$compiler_sha" "$PWD/.build/blood-$version" 0
+  fi
+fi
+[[ $("$compiler" --version) == "blood $version "* ]] || { echo "Expected Blood $version" >&2; exit 1; }
+
+if [[ "$*" == *"--target wasm32"* ]]; then
+  root="$PWD/.build/wasi-sdk-33.0-$sdk"
+  if [[ -z ${BLOOD_CC:-} ]] && clang -print-targets 2>/dev/null | grep -q wasm32; then
+    export BLOOD_CC=clang
+  fi
+  if [[ -z ${BLOOD_WASM_LD:-} ]] && command -v wasm-ld >/dev/null; then
+    export BLOOD_WASM_LD=wasm-ld
+  fi
+  if [[ -z ${BLOOD_CC:-} || -z ${BLOOD_WASM_LD:-} ]]; then
+    if [[ ! -x "$root/bin/clang" ]]; then
+      install_archive "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-$sdk.tar.gz" "$sdk_sha" "$root" 1
+    fi
+    export BLOOD_CC=${BLOOD_CC:-"$root/bin/clang"} BLOOD_WASM_LD=${BLOOD_WASM_LD:-"$root/bin/wasm-ld"}
+  fi
+fi
+exec "$compiler" "$@"

@@ -1,0 +1,73 @@
+namespace bloodboard
+
+priv fn channel_menu(v: View) -> html.Html {
+    let label = html"<span class=\"hash\">#</span>${v.channel}"
+    if v.channels.len() == 1 { return html"<span class=\"channel\">$label</span>" }
+    let links: Vec<html.Html> = []
+    for ch in v.channels {
+        let cur = if ch == v.channel { "page" } else { "false" }
+        links.push(html"""
+            <a href="${v.url(channel: ch.clone())}" aria-current="$cur"><span class="hash">#</span>$ch</a>
+            """)
+    }
+    html"""
+        <details class="channels">
+          <summary class="channel" aria-label="Change channel">$label ${icon("down")}</summary>
+          <div class="menu">$links</div>
+        </details>
+        """
+}
+
+pub fn heading(v: View, title: str, post: bool = false) -> html.Html {
+    let action = if post { "post" } else { "task" }
+    let text = if post { "New thread" } else { "New task" }
+    let create = if v.writable {
+        html"""
+            <a class="button primary" href="${v.url(compose: action)}">${icon("plus")}$text</a>
+            """
+    } else { html"<span class=\"muted\">Read only</span>" }
+    html"""
+        <div class="heading"><h1>$title</h1>$create</div>
+        """
+}
+
+priv fn navigation(v: View, pages: [Page]) -> html.Html {
+    if pages.len() == 1 { return html.Html.empty() }
+    let links: Vec<html.Html> = []
+    for p in pages {
+        let cur = if v.path == p.path { "page" } else { "false" }
+        links.push(html"""
+            <a href="${v.url(path: p.path.clone())}" aria-current="$cur">${icon(p.icon)}${p.title}</a>
+            """)
+    }
+    html"<nav aria-label=\"Dashboard\" class=\"pages\">$links</nav>"
+}
+
+priv fn layout(v: View, name: str, pages: [Page], title: str, body: html.Html) -> html.Html {
+    html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>$title · #${v.channel} · $name</title>
+          <link rel="icon" href="/_bb/icons.svg#brand" type="image/svg+xml">
+          <link rel="stylesheet" href="/_bb/board.css">
+          <script type="module" src="/_bb/board.js"></script>
+        </head>
+        <body data-channel="${v.channel}" data-cursor="${v.cursor}">
+          <header class="mast"><div class="wrap bar">
+            <div class="identity">
+              <a class="brand" href="${v.url(path: "/")}">${icon("brand")}$name</a>
+              <span class="slash">/</span>${channel_menu(v)}
+            </div>
+            ${navigation(v, pages)}
+            <div class="connection"><span id="live" role="status">Snapshot</span>
+              <span class="source">${icon("vercel")}${v.source}</span></div>
+          </div></header>
+          <main class="wrap">$body</main>
+          ${overlay(v)}
+        </body></html>
+        """
+}
+

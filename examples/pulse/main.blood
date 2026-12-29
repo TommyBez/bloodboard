@@ -1,0 +1,15 @@
+namespace pulse
+
+priv fn feed(v: bloodboard.View) -> html.Html {
+    html"""
+        ${bloodboard.heading(v, "Channel activity", true)}
+        <section class="panel" data-live="activity">${bloodboard.activity(v, 20)}</section>
+        """
+}
+
+@export("render")
+pub fn render(input: [u8], mut output: [u8]) -> u32 {
+    bloodboard.render(input, mut output, "Pulse", [
+        bloodboard.Page { path: "/", title: "Feed", icon: "pulse", body: feed, limit: 0, events: 20 },
+    ])
+}

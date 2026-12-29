@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for app in examples/*/package.blood; do
+  name=$(basename "$(dirname "$app")")
+  scripts/blood build "$name.render" --release --target wasm32 --emit cdylib -o ".build/$name.wasm"
+done

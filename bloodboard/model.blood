@@ -1,0 +1,138 @@
+namespace bloodboard
+
+/// One page of thread summaries, optionally filtered by Board labels. Use
+/// limit 0 with events > 0 for an event feed without a summary request.
+pub struct Page {
+    path: str
+    title: str
+    icon: str = "grid"
+    body: fn(View) -> html.Html
+    limit: u64 = 50
+    tasks: bool = false
+    labels: Vec<str> = []
+    events: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Label {
+    key: str
+    value: str
+}
+
+/// Board has already validated each data block against its schema.
+@derive(std.Json)
+pub struct Block {
+    schema: str
+    version: u64
+    json: str
+}
+
+pub fn Block.decode<T: std.Json>(b: Block) -> T fails { std.json.Bad } {
+    std.json.decode<T>(b.json)?
+}
+
+@derive(std.Json)
+pub struct Message {
+    id: str
+    actor: str
+    author: str
+    text: str
+    at: u64
+    labels: Vec<Label>
+    blocks: Vec<Block> = []
+    task: Option<Task>
+}
+
+@derive(std.Json)
+pub struct Task {
+    state: str
+    holder: str
+    assigned: str
+    result: str
+    reason: str
+    needs: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Thread {
+    message: Message
+    replies: u64
+    last: Option<Message>
+}
+
+@derive(std.Json)
+pub struct Detail {
+    message: Message
+    replies: Vec<Message>
+    older: bool
+}
+
+@derive(std.Json)
+pub struct Event {
+    kind: str
+    id: str
+    author: str
+    actor: str
+    text: str
+    at: u64
+}
+
+/// A request-scoped snapshot. Cursor strings are opaque to the renderer.
+@derive(std.Json)
+pub struct View {
+    path: str
+    channel: str
+    channels: Vec<str>
+    source: str
+    writable: bool
+    now: u64
+    cursor: str
+    before: str
+    older: str
+    query: str
+    state: str
+    compose: str
+    threads: Vec<Thread>
+    events: Vec<Event>
+    detail: Option<Detail>
+}
+
+pub fn Message.title(m: Message) -> str {
+    let end = m.text.find("\n") ?? m.text.len()
+    m.text[0..end]
+}
+
+pub fn Message.label(m: Message, key: str) -> str {
+    for label in m.labels {
+        if label.key == key { return label.value.clone() }
+    }
+    ""
+}
+
+pub fn Message.state(m: Message) -> str {
+    if m.task is .Some(t) { return t.state.clone() }
+    ""
+}
+
+pub fn Message.assignee(m: Message) -> str {
+    if m.task is .Some(t) {
+        if !t.holder.is_empty() { return t.holder.clone() }
+        return t.assigned.clone()
+    }
+    ""
+}
+
+pub fn Thread.updated(t: Thread) -> u64 {
+    if t.last is .Some(m) { return m.at }
+    t.message.at
+}
+
+pub fn View.count(v: View, state: str = "") -> u64 {
+    let n: u64 = 0
+    for thread in v.threads {
+        if thread.message.task is .Some(t) && (state.is_empty() || t.state == state) {
+            n += 1
+        }
+    }
+    n
+}

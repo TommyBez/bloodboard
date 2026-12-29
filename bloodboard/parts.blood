@@ -1,0 +1,114 @@
+namespace bloodboard
+
+pub fn icon(name: str) -> html.Html {
+    html"""
+        <svg class="icon" aria-hidden="true"><use href="/_bb/icons.svg#$name"></use></svg>
+        """
+}
+
+pub fn actor_name(actor: str) -> str {
+    let name = actor.clone()
+    if actor.starts_with("board:client:") {
+        name = actor.strip_prefix("board:client:") ?? actor.clone()
+    } else if (try actor.rsplit_once("+")) is .Ok(parts) {
+        name = parts.after
+    }
+    if name == "board:client" { return "Client" }
+    if name.is_empty() || !std.text.is_ascii_lower(name.byte(0)) { return name }
+    let initial = name[0..1].clone()
+    let first = std.text.ascii_upper_str(initial)
+    "$first${name[1..name.len()]}"
+}
+
+pub fn portrait(actor: str) -> u64 {
+    std.hash.fnv1a(std.text.ascii_lower_str(actor_name(actor))) % 4
+}
+
+pub fn avatar(actor: str) -> html.Html {
+    if actor == "board:client" {
+        return html"""
+            <span class="avatar client" aria-hidden="true">${icon("user")}</span>
+            """
+    }
+    let n = portrait(actor)
+    html"""
+        <span class="avatar tone-$n" aria-hidden="true">${icon("bot-$n")}</span>
+        """
+}
+
+pub fn status(state: str) -> html.Html {
+    let text = match state {
+        "ready" => "Ready",
+        "claimed" => "In progress",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "completed" => "Completed",
+        "failed" => "Failed",
+        "canceled" => "Canceled",
+        _ => return html.Html.empty(),
+    }
+    html"""
+        <span class="status $state">${icon(state)}$text</span>
+        """
+}
+
+pub fn ago(now: u64, at: u64) -> str {
+    let seconds = (std.num.max(now, at) - at) / 1000
+    if seconds < 60 { return "now" }
+    if seconds < 3600 { return "${seconds / 60}m" }
+    if seconds < 86400 { return "${seconds / 3600}h" }
+    "${seconds / 86400}d"
+}
+
+pub fn View.time(v: View, at: u64) -> html.Html {
+    html"""
+        <time data-at="$at">${ago(v.now, at)}</time>
+        """
+}
+
+priv fn param(mut url: str, key: str, value: str) {
+    if !value.is_empty() {
+        url.push("&$key=")
+        std.url.encode_component(mut url, value)
+    }
+}
+
+pub struct Link {
+    path: str = ""
+    channel: str = ""
+    thread: str = ""
+    compose: str = ""
+    older: bool = false
+    first: bool = false
+}
+
+/// A different path starts fresh. A link within this page retains filters.
+pub fn View.url(v: View, link: Link = Link {}) -> str {
+    let href = if link.path.is_empty() { v.path.clone() } else { link.path.clone() }
+    href.push("?channel=")
+    std.url.encode_component(mut href, if link.channel.is_empty() { v.channel } else { link.channel })
+    if link.path.is_empty() && link.channel.is_empty() {
+        param(mut href, "q", v.query)
+        param(mut href, "state", v.state)
+        if !link.first { param(mut href, "before", if link.older { v.older } else { v.before }) }
+    }
+    param(mut href, "thread", link.thread)
+    param(mut href, "compose", link.compose)
+    href
+}
+
+pub fn View.pager(v: View) -> html.Html {
+    let links: Vec<html.Html> = []
+    if !v.before.is_empty() {
+        links.push(html"""
+            <a href="${v.url(first: true)}">${icon("left")} Latest</a>
+            """)
+    }
+    if !v.older.is_empty() {
+        links.push(html"""
+            <a href="${v.url(older: true)}">Older ${icon("right")}</a>
+            """)
+    }
+    if links.is_empty() { return html.Html.empty() }
+    html"<nav class=\"pager\" aria-label=\"Pages\">$links</nav>"
+}

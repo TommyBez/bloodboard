@@ -1,0 +1,5 @@
+Package {
+    name: "bloodboard"
+    caps: []
+    deps: [Dep { name: "html", source: .Blood, caps: [] }]
+}

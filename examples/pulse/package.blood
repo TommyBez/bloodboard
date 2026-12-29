@@ -1,0 +1,9 @@
+Package {
+    name: "pulse"
+    caps: []
+    deps: [
+        Dep { name: "bloodboard" }
+        Dep { name: "html", source: .Blood, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["render"] }
+}

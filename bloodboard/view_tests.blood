@@ -1,0 +1,91 @@
+namespace bloodboard
+
+@derive(Copy, std.Json)
+priv struct Metrics {
+    passed: u64
+}
+
+test "a view can decode a validated Board block into its own Blood type" {
+    let b = Block { schema: "metrics", version: 1, json: "{\"passed\":14}" }
+    let data = b.decode<Metrics>()?
+    assert data.passed == 14
+}
+
+priv fn fixture() -> View {
+    View {
+        path: "/tasks", channel: "dev/api", channels: ["dev/api"], source: "Local",
+        writable: true, now: 90_000, cursor: "abc", before: "a+b", older: "c/d",
+        query: "x & y", state: "ready", compose: "", threads: [], events: [], detail: .None,
+    }
+}
+
+test "links keep the current search and encode opaque Board IDs and cursors" {
+    let v = fixture()
+    assert v.url(thread: "msg_1+9#") == "/tasks?channel=dev%2Fapi&q=x%20%26%20y&state=ready&before=a%2Bb&thread=msg_1%2B9%23"
+    assert v.url(older: true).ends_with("&before=c%2Fd")
+    assert !v.url(first: true).contains("before")
+    assert v.url(channel: "ops") == "/tasks?channel=ops"
+    assert v.url(path: "/") == "/?channel=dev%2Fapi"
+}
+
+test "user text is escaped and only the first line becomes the task title" {
+    let v = fixture()
+    let message = Message {
+        id: "123", actor: "board:client", author: "client", at: 1,
+        text: "<img src=x> café 🐝\nsecond line",
+        labels: [Label { key: "team", value: "web" }],
+        task: .Some(Task {
+            state: "claimed", assigned: "user+scout", holder: "user+scout/worker",
+            result: "", reason: "", needs: [],
+        }),
+    }
+    assert message.label("team") == "web"
+    assert message.label("other").is_empty()
+    assert message.assignee() == "user+scout/worker"
+    v.threads.push(Thread { message: message, last: .None, replies: 0 })
+    assert v.count() == 1
+    assert v.count("claimed") == 1
+    assert v.count("ready") == 0
+    let content = tasks(v).into_str()
+    assert content.contains("&lt;img src=x&gt; café 🐝")
+    assert !content.contains("<img")
+    assert !content.contains("second line")
+}
+
+test "status menu is a real select with the active choice" {
+    let content = search(fixture(), true).into_str()
+    assert content.contains("<select name=\"state\"")
+    assert content.contains("<option value=\"ready\" selected>Ready</option>")
+    assert content.contains("<option value=\"claimed\">In progress</option>")
+    assert content.contains("</select>")
+    assert !search(fixture()).as_str().contains("<select")
+}
+
+test "display local and hosted profiles, including non-ASCII handles" {
+    assert actor_name("board:client:nova") == "Nova"
+    assert actor_name("vercel:user:123+nova") == "Nova"
+    assert actor_name("Élodie") == "Élodie"
+    assert actor_name("").is_empty()
+    assert portrait("board:client:nova") == portrait("vercel:user:123+nova")
+}
+
+test "relative times handle clock skew and unit boundaries" {
+    assert ago(10, 100) == "now"
+    assert ago(59_999, 0) == "now"
+    assert ago(60_000, 0) == "1m"
+    assert ago(3_600_000, 0) == "1h"
+    assert ago(86_400_000, 0) == "1d"
+}
+
+priv fn sample(v: View) -> html.Html { html"<h1>${v.channel}</h1>" }
+
+test "render reports size without a partial write and rejects malformed input" {
+    let pages = [Page { path: "/tasks", title: "Test", body: sample }]
+    let small: [u8; 2] = [7, 9]
+    let input = std.json.encode(fixture())
+    let required = render(input, mut small, "Demo", pages)
+    assert required > 2
+    assert small[0] == 7 && small[1] == 9
+    assert render("{", mut small, "Demo", pages) == 0
+    assert render("", mut small, "Demo", pages) > 2
+}

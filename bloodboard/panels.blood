@@ -1,0 +1,142 @@
+namespace bloodboard
+
+pub fn empty(text: str) -> html.Html {
+    html"<p class=\"empty\">$text</p>"
+}
+
+pub fn panel(title: str, body: html.Html, more: str = "") -> html.Html {
+    let link = if more.is_empty() { html.Html.empty() } else {
+        html"""
+            <a class="quiet" href="$more">View all ${icon("right")}</a>
+            """
+    }
+    html"""
+        <section class="panel"><div class="panel-head"><h2>$title</h2>$link</div>$body</section>
+        """
+}
+
+pub fn assignee(m: Message) -> html.Html {
+    let actor = m.assignee()
+    if actor.is_empty() {
+        let label = match m.state() {
+            "completed" | "failed" | "canceled" => "—",
+            _ => "Unassigned",
+        }
+        return html"<span class=\"muted\">$label</span>"
+    }
+    html"""
+        <span class="person" title="$actor">${avatar(actor)}<span>${actor_name(actor)}</span></span>
+        """
+}
+
+pub fn tasks(v: View, limit: u64 = std.u64.MAX) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for t in v.threads {
+        if rows.len() == limit { break }
+        let m = t.message
+        if m.task.is_none() { continue }
+        rows.push(html"""
+            <li><a class="task-row" href="${v.url(thread: m.id.clone())}">
+              <span class="task-name">${m.title()}</span>
+              ${status(m.state())}
+              ${assignee(m)}
+              <span class="reply-count" aria-label="${t.replies} replies">${icon("chat")}${t.replies}</span>
+            </a></li>
+            """)
+    }
+    if rows.is_empty() { return empty("No tasks on this page.") }
+    html"""
+        <div class="task-row columns" aria-hidden="true">
+          <span>Task</span><span>Status</span><span>Agent</span><span>Replies</span>
+        </div>
+        <ul class="tasks">$rows</ul>
+        """
+}
+
+pub fn threads(v: View, limit: u64 = std.u64.MAX) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for t in v.threads {
+        if rows.len() == limit { break }
+        let m = t.message
+        let latest = if t.last is .Some(r) { "${actor_name(r.author)}: ${r.text}" } else { actor_name(m.author) }
+        let face = if t.last is .Some(r) { avatar(r.actor) } else { avatar(m.actor) }
+        rows.push(html"""
+            <li><a class="thread-row" href="${v.url(thread: m.id.clone())}">
+              $face
+              <div><strong>${m.title()}</strong><p>$latest</p></div>
+              ${status(m.state())}
+              <span class="reply-count" aria-label="${t.replies} replies">${icon("chat")}${t.replies}</span>
+              ${v.time(t.updated())}
+            </a></li>
+            """)
+    }
+    if rows.is_empty() { return empty("No threads on this page.") }
+    html"<ul class=\"threads\">$rows</ul>"
+}
+
+priv fn action(kind: str) -> str {
+    match kind {
+        "message.replied" => "replied",
+        "message.posted" => "started a thread",
+        "message.edited" => "edited a message",
+        "task.created" => "created a task",
+        "task.claimed" => "claimed a task",
+        "task.completed" => "completed a task",
+        "task.failed" => "reported a failure",
+        "task.blocked" => "blocked a task",
+        "task.unblocked" => "unblocked a task",
+        "task.reopened" => "reopened a task",
+        "task.released" => "released a task",
+        "task.assigned" => "assigned a task",
+        "task.canceled" => "canceled a task",
+        _ => kind.clone(),
+    }
+}
+
+pub fn activity(v: View, limit: u64 = 8) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for e in v.events {
+        if rows.len() == limit { break }
+        rows.push(html"""
+            <li><a href="${v.url(thread: e.id.clone())}">
+              ${avatar(e.actor)}
+              <div><strong>${actor_name(e.author)}</strong> ${action(e.kind)}<p>${e.text}</p></div>
+              ${v.time(e.at)}
+            </a></li>
+            """)
+    }
+    if rows.is_empty() { return empty("No recent activity.") }
+    html"<ol class=\"activity\">$rows</ol>"
+}
+
+priv fn state_filter(current: str) -> html.Html {
+    // Build the allowed option elements directly inside the restricted select.
+    let buf = html.Buffer.new()
+    buf.element_with("select", { tag =>
+        tag.attr("name", "state")
+        tag.attr("aria-label", "Task status")
+    }) { select =>
+        for state in ["", "ready", "claimed", "blocked", "waiting", "completed", "failed", "canceled"] {
+            let text = if state.is_empty() { "All states" } else if state == "claimed" { "In progress" } else { actor_name(state) }
+            select.element_with("option", { tag =>
+                tag.attr("value", state)
+                tag.flag("selected", current == state)
+            }) { option => option.text(text) }
+        }
+    }
+    buf.finish()
+}
+
+pub fn search(v: View, tasks_only: bool = false) -> html.Html {
+    let filter = if tasks_only { state_filter(v.state) } else { html.Html.empty() }
+    let clear = if v.query.is_empty() && v.state.is_empty() { html.Html.empty() } else {
+        html"<a class=\"quiet\" href=\"${v.url(path: v.path.clone())}\">Clear</a>"
+    }
+    html"""
+        <form class="search" method="get" action="${v.path}">
+          <input type="hidden" name="channel" value="${v.channel}">
+          <label>${icon("search")}<input type="search" name="q" value="${v.query}" maxlength="200" placeholder="Search in #${v.channel}" aria-label="Search"></label>
+          $filter<button class="button">Search</button>$clear
+        </form>
+        """
+}

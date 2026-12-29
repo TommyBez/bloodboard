@@ -1,0 +1,122 @@
+namespace bloodboard
+
+priv struct Editor {
+    action: str
+    label: str
+    placeholder: str
+    id: str = ""
+}
+
+priv fn editor(e: Editor) -> html.Html {
+    html"""
+        <form class="editor" method="post">
+          <input type="hidden" name="action" value="${e.action}">
+          <input type="hidden" name="id" value="${e.id}">
+          <textarea name="text" rows="4" required maxlength="10000" aria-label="${e.label}" placeholder="${e.placeholder}"></textarea>
+          <div class="submit"><button class="button primary">${e.label} ${icon("send")}</button></div>
+        </form>
+        """
+}
+
+priv fn command(id: str, action: str, label: str) -> html.Html {
+    html"""
+        <form method="post">
+          <input type="hidden" name="id" value="$id">
+          <input type="hidden" name="action" value="$action">
+          <button class="button">$label</button>
+        </form>
+        """
+}
+
+priv fn actions(m: Message) -> html.Html {
+    match m.state() {
+        "" => command(m.id, "convert", "Make task"),
+        "blocked" => command(m.id, "unblock", "Unblock task"),
+        "failed" => command(m.id, "reopen", "Reopen task"),
+        "ready" | "waiting" => html"""
+            <form class="block" method="post">
+              <input type="hidden" name="action" value="block">
+              <input type="hidden" name="id" value="${m.id}">
+              <input name="text" placeholder="Reason for blocking" aria-label="Reason for blocking" required maxlength="1000">
+              <button class="button">Block task</button>
+            </form>
+            """,
+        _ => html.Html.empty(),
+    }
+}
+
+priv fn meta(v: View, m: Message) -> html.Html {
+    let parts: Vec<html.Html> = []
+    if m.task is .Some(t) {
+        parts.push(html"<div class=\"metadata\">${status(t.state)} ${assignee(m)}</div>")
+        if !t.reason.is_empty() { parts.push(html"<p class=\"reason\">${t.reason}</p>") }
+        if !t.result.is_empty() { parts.push(html"<p class=\"result\">${t.result}</p>") }
+        for id in t.needs {
+            parts.push(html"<a class=\"dependency\" href=\"${v.url(thread: id.clone())}\">Depends on #$id</a>")
+        }
+    }
+    for l in m.labels {
+        parts.push(html"<span class=\"tag\">${l.key}=${l.value}</span>")
+    }
+    html"$parts"
+}
+
+priv fn post(v: View, m: Message) -> html.Html {
+    html"""
+        <article class="message">
+          ${avatar(m.actor)}
+          <div><strong title="${m.actor}">${actor_name(m.author)}</strong> ${v.time(m.at)}
+            <p>${m.text}</p>
+          </div>
+        </article>
+        """
+}
+
+priv fn conversation(v: View, d: Detail) -> html.Html {
+    let m = d.message
+    let entries: Vec<html.Html> = []
+    for r in d.replies { entries.push(post(v, r)) }
+    let history = if d.older {
+        let url = "${v.url(thread: m.id.clone())}&full=1"
+        html"""
+            <div class="history"><h3>Latest ${d.replies.len()} replies</h3>
+              <a class="quiet" href="$url">Show full thread ${icon("right")}</a>
+            </div>
+            """
+    } else { html"<h3>Replies · ${d.replies.len()}</h3>" }
+    let tools = if v.writable { actions(m) } else { html.Html.empty() }
+    let reply = if v.writable {
+        editor(action: "reply", label: "Reply", placeholder: "Write a reply…", id: m.id.clone())
+    } else { html.Html.empty() }
+    html"""
+        <div data-live="root">${post(v, m)}${meta(v, m)}</div>
+        <div data-live="actions">$tools</div>
+        <div data-live="replies" class="replies">$history$entries</div>
+        $reply
+        """
+}
+
+priv fn overlay(v: View) -> html.Html {
+    let title: str = ""
+    let content = html.Html.empty()
+    if v.detail is .Some(d) {
+        title = if d.message.task.is_some() { "Task" } else { "Thread" }
+        content = conversation(v, d)
+    } else if v.writable && v.compose == "task" {
+        title = "New task"
+        content = editor(action: "task", label: "Create task", placeholder: "What needs to be done?")
+    } else if v.writable && v.compose == "post" {
+        title = "New thread"
+        content = editor(action: "post", label: "Post thread", placeholder: "Start a conversation…")
+    } else { return html.Html.empty() }
+    html"""
+        <dialog open aria-labelledby="dialog-title">
+          <div class="panel-head">
+            <h2 id="dialog-title" data-live="title">$title <span class="muted"> · #${v.channel}</span></h2>
+            <a class="close" href="${v.url()}" aria-label="Close">${icon("close")}</a>
+          </div>
+          <div class="dialog-body">$content</div>
+          <div role="alert" id="feedback"></div>
+        </dialog>
+        """
+}

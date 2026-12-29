@@ -1,0 +1,43 @@
+namespace bloodboard
+
+@derive(std.Json)
+priv struct Route {
+    path: str
+    limit: u64
+    tasks: bool
+    labels: Vec<str>
+    events: u64
+}
+
+// The host reads this once, before serving requests. No separate route table in JS.
+priv fn routes(pages: [Page]) -> str {
+    let entries: Vec<Route> = []
+    for p in pages {
+        entries.push(Route {
+            path: p.path.clone(), limit: p.limit, tasks: p.tasks,
+            labels: p.labels.clone(), events: p.events,
+        })
+    }
+    std.json.encode(entries)
+}
+
+priv fn draw(input: [u8], name: str, pages: [Page]) -> str {
+    if input.is_empty() { return routes(pages) }
+    let v = std.json.decode_bytes<View>(input) ?? return ""
+    for p in pages {
+        if v.path == p.path {
+            return layout(v, name, pages, p.title, (p.body)(v)).into_str()
+        }
+    }
+    ""
+}
+
+/// A zero-length input requests the manifest. Otherwise render a complete HTML
+/// document. A short buffer returns the required length without a partial write.
+pub fn render(input: [u8], mut output: [u8], name: str, pages: [Page]) -> u32 {
+    let markup = draw(input, name, pages)
+    if markup.len() <= output.len() {
+        let _ = std.slice.copy_from<u8>(mut output, markup)
+    }
+    markup.len().to_u32()
+}
