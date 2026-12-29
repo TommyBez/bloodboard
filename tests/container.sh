@@ -1,22 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 image=${1:-bloodboard:local-check}
-container=
 cleanup_container() {
-  local status=${1:-0}
-  if [[ -n "$container" ]]; then
-    if (( status != 0 )); then docker logs "$container" >&2 || true; fi
-    docker rm --force "$container" >/dev/null
-    container=
-  fi
+  trap - EXIT
+  docker rm --force "$container" >/dev/null
 }
-trap 'cleanup_container "$?"' EXIT
 
 start_container() {
   container=$(docker run --pull=never --detach --read-only --tmpfs /tmp \
     -p 127.0.0.1::8080 "$@")
+  trap 'docker logs "$container" >&2 || true; cleanup_container' EXIT
   url="http://$(docker port "$container" 8080/tcp)"
-  [[ $(curl -fsS --max-time 2 --retry-all-errors --retry 20 --retry-delay 1 --retry-max-time 25 \
+  [[ $(curl -fs --max-time 2 --retry-all-errors --retry 20 --retry-delay 1 --retry-max-time 25 \
     "${headers[@]}" "$url/_bb/health") == ok ]]
 }
 
